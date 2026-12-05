@@ -116,6 +116,39 @@ slobindex fetch-artifacts --list
 slobindex fetch-artifacts --latest  # downloads, reassembles, verifies sha256
 ```
 
+## Verifying a build without downloading it
+
+The merged dewiki corpus is ~35 GB and one part is ~1 GB, which is far more than a sanity
+check needs. Two cheaper options, both measured:
+
+**1. Probe a CI artifact over HTTP Range** (~17 MB, 20 requests, ~20 s). The artifact is a
+ZIP with the `.db` stored uncompressed, so the probe reads the ZIP directory, then writes
+a *sparse* file holding only a prefix of the database and lets SQLite answer what a prefix
+can:
+
+```bash
+export GITHUB_TOKEN=...
+slobindex-probe-artifact --run <run-id> --list          # artifact names and sizes
+slobindex-probe-artifact --run <run-id> --prefix-mb 16  # smallest artifact by default
+```
+
+It reports `user_version`, page geometry, the table list, `meta` counts, the dictionary
+and real article keys. Queries that must scan the whole file (`count(*)`, reading a
+segment) are reported as unavailable rather than guessed.
+
+**2. Build a tiny real corpus locally** — the slobs are already on the device, so this
+needs no download at all:
+
+```bash
+slobindex-build-corpus --db /tmp/smoke/de.db --lang de --limit 400 --jobs 1 \
+    /sdcard/wikipedia/dewiki20261101-vol-03.slob
+```
+
+400 real articles compressed into 2.6 MB in ~30 s (plus one-off dictionary training), and
+every path works against it: solid segments, `core.search`, the viewer, `user_version`.
+This is the right way to test behaviour; the artifact probe is for checking a *CI
+artefact*'s shape.
+
 ## Client
 
 The pi extension (outside this repo: `~/.pi/agent/extensions/wikipedia-offline/`)

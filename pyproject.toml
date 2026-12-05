@@ -27,6 +27,7 @@ slobindex-images = "slobindex.fetch_images:main"
 slobindex-smoke = "slobindex.smoke_test:main"
 slobindex-build-corpus = "slobindex.build.build_corpus:main"
 slobindex-merge-corpus = "slobindex.build.merge_corpus:main"
+slobindex-probe-artifact = "slobindex.probe_artifact:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["slobindex"]
