@@ -6,12 +6,19 @@ import html as html
 import re
 import urllib.parse
 
-from ..text import fold
-
 _TITLE = re.compile(r'<a[^>]*id="view-online-link"[^>]*href="([^"]*)"[^>]*>(.*?)</a>', re.S)
 _GEO = re.compile(r'href="geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"', re.I)
 _HREF = re.compile(r'href="([^"]*)"', re.I)
-_SKIP_PREFIX = ("#", "http:", "https:", "~/", "geo:", "mailto:", "ftp:", "javascript:", "data:", "tel:")
+_SKIP_PREFIX = ("#", "http:", "https:", "//", "~/", "geo:", "mailto:", "ftp:",
+                "javascript:", "data:", "tel:")
+# Non-article namespaces are not edges, whatever their language. MediaWiki renders
+# [[Kategorie:…]]/[[Vorlage:…]] as links in some skins; left in, they become edges to
+# titles that never exist as articles (the old `drop=` parameter tried to paper over
+# this with a title list that the builder never passed).
+_SKIP_NAMESPACE = re.compile(
+    r"^(?:datei|file|image|medium|kategorie|category|vorlage|template|hilfe|help|"
+    r"portal|wikipedia|spezial|special|diskussion|talk|benutzer|user|medienwiki|"
+    r"mediawiki|modul|module|sachgebiet|draft):", re.I)
 LIST_ARTICLE = re.compile(r"^(Liste|Liste der|Liste von|Lists? of)\b", re.I)
 
 
@@ -59,12 +66,11 @@ def article_location(markup):
 
 
 
-def link_targets(markup, drop=None):
+def link_targets(markup):
     """Yield candidate article titles in document order, deduplicated.
 
-    `drop` is a set of folded titles to skip (authority-control / metadata
-    templates). This is a hygiene filter worth ~2.9% of
-    edges, not an optimisation — the graph size is inherent to the dump.
+    Skips external, fragment-only and non-article-namespace links. The graph size is
+    inherent to the dump; this removes only what can never be an article.
     """
     seen = set()
     for h in _HREF.findall(markup):
@@ -73,7 +79,7 @@ def link_targets(markup, drop=None):
         t = urllib.parse.unquote(h.split("#", 1)[0]).replace("_", " ").strip()
         if not t or t in seen:
             continue
-        if drop is not None and fold(t) in drop:
+        if _SKIP_NAMESPACE.match(t):
             continue
         seen.add(t)
         yield t

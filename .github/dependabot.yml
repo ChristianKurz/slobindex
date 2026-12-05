@@ -1,0 +1,14 @@
+# Keep the pinned actions current. The third-party action is pinned to a commit SHA
+# (a floating tag can be moved to point at new code without a release); Dependabot
+# rewrites the SHA and the trailing `# vN` comment together.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]

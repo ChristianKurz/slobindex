@@ -1,5 +1,11 @@
 name: llama.cpp android + hexagon (rollback slot order A1)
 
+# Least privilege: these workflows only read the repo. Without this the
+# token inherits the repository default, which may be write-all.
+permissions:
+  contents: read
+
+
 on:
   workflow_dispatch:
     inputs:
@@ -8,9 +14,14 @@ on:
         type: boolean
         default: true
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - name: Checkout this repo (for the patch)
         uses: actions/checkout@v5

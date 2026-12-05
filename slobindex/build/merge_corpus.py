@@ -15,9 +15,12 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
 
+from ..errors import BuildError
 from ..schema import (
     DOCS_SEL,  # single source of truth
     check_version,
@@ -39,11 +42,9 @@ def language_of(path: str) -> str:
     The workflow names parts this way; anything else is a build mistake worth failing
     on rather than guessing.
     """
-    import re
-
     m = re.match(r"corpus-part-([a-z]{2})-vol\d+(-s\d+)?\.db$", os.path.basename(path))
     if not m:
-        raise SystemExit(
+        raise BuildError(
             "bad part name %r: expected corpus-part-<lang>-vol<NN>[-s<NN>].db"
             % os.path.basename(path)
         )
@@ -57,7 +58,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     for p in sorted(glob.glob(os.path.join(parts_dir, "corpus-part-*.db"))):
         groups.setdefault(language_of(p), []).append(p)
     if not groups:
-        raise SystemExit("no corpus-part-*.db in %s" % parts_dir)
+        raise BuildError("no corpus-part-*.db in %s" % parts_dir)
 
     stats = {}
     for lang, files in sorted(groups.items()):
@@ -89,7 +90,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                 check_version(con, os.path.basename(f), schema="w")
             except ValueError as e:
                 con.execute("DETACH DATABASE w")
-                raise ValueError("%s\n  (part: %s)" % (e, f)) from None
+                raise BuildError("%s\n  (part: %s)" % (e, f)) from None
             # docs.id and edges(src,dst) are per-volume too: every part starts at 1.
             # Insert docs without their id, then rebuild edges by resolving the
             # endpoint keys, so nothing depends on a part's local numbering.
@@ -186,18 +187,29 @@ def verify_one(con: sqlite3.Connection, name="corpus") -> dict:
     if orphans:
         problems.append("%d orphan edges" % orphans)
     if problems:
-        raise SystemExit("%s: %s" % (name, "; ".join(problems)))
+        raise BuildError("%s: %s" % (name, "; ".join(problems)))
     return {"articles": n, "docs": d, "edges": e, "zst_bytes": zb}
 
 
-def split_large(out_dir: str, limit=9_000_000_000) -> list[str]:
-    """Split files past `limit` into 1800 MB parts. Returns the paths produced."""
+def split_large(out_dir: str, limit=9_000_000_000, part_bytes="1800M") -> list[str]:
+    """Split corpus files past `limit` into `part_bytes` chunks.
+
+    Returns the part files produced (not the originals). `subprocess.run` with an argument
+    list, not `os.system` with an interpolated path: a quote in the path used to become
+    shell syntax, and the exit status was never checked.
+    """
     made = []
     for path in sorted(glob.glob(os.path.join(out_dir, "corpus-*.db"))):
         if os.path.getsize(path) <= limit:
             continue
-        os.system('split -b 1800M -d -a 2 "%s" "%s.part"' % (path, path))
-        made.append(path)
+        prefix = path + ".part"
+        proc = subprocess.run(
+            ["split", "-b", part_bytes, "-d", "-a", "2", path, prefix],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            raise BuildError("split %s failed: %s" % (path, (proc.stderr or "").strip()))
+        made.extend(sorted(glob.glob(prefix + "*")))
     return made
 
 
@@ -209,8 +221,11 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    stats = merge(a.parts, a.out)
-    split = split_large(a.out)
+    try:
+        stats = merge(a.parts, a.out)
+        split = split_large(a.out)
+    except BuildError as e:
+        sys.exit("merge: %s" % e)
     if split:
         print("split (over 9 GB): %s" % ", ".join(os.path.basename(p) for p in split))
     print(json.dumps(stats) if a.json else "")

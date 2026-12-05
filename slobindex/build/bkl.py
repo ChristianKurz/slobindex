@@ -8,6 +8,7 @@ import sqlite3
 import sys
 
 from ..core import INDEX_DIR, article_text
+from ..errors import BuildError
 from ..hints import _cache_db
 
 
@@ -17,7 +18,7 @@ def build(lang=None, batch=200_000):
     con = sqlite3.connect("file:%s?mode=ro" % os.path.join(INDEX_DIR, "%s.db" % lg), uri=True)
     cache = _cache_db(lg)
     if cache is None:
-        raise SystemExit("no cache dir")
+        raise BuildError("no cache dir for %s" % lg)
     have = {r[0] for r in cache.execute("SELECT title FROM bkl")}
     done = int((cache.execute("SELECT value FROM meta WHERE key='bkl_done'").fetchone() or ["0"])[0])
     last, n = done, 0

@@ -1,61 +1,74 @@
 # Offline Wikipedia search for local models
 
-Searches aard2/kiwix `.slob` Wikipedia dumps entirely offline and hands the text to
-local models (NPU llama-server via pi) or any other client.
+Searches Wikipedia entirely offline and hands the text to local models (NPU llama-server
+via pi) or any other client.
 
-Ships as three layers:
+Two inputs are supported, and they are not equivalent:
+
+| input | what it already contains | use |
+|---|---|---|
+| `.slob` (aard2) | MediaWiki-**rendered** HTML: templates expanded, tables resolved, math as MathML `data-tex` | **production corpus** |
+| `pages-articles.xml.bz2` | raw **wikitext**: templates unexpanded, tables unresolved | spike only (`build/dump_reader.py` + `wikitext.py`) |
+
+The slob path is the corpus builder because the hard work (template expansion, table
+rendering, math typesetting) was already done by MediaWiki. Converting raw wikitext makes
+*us* the MediaWiki parser, which is an open-ended job; that path is kept, tested and
+deliberately not wired into the build. See `PLAN.md` for the decision and its evidence.
+
+## Layout
 
 ```
-slobindex/            the lookup engine (stdlib + numpy), no pi dependency
+slobindex/
   core.py             title + BM25 + vector ranking (RRF), article reads
+  segments.py         solid markdown segments: SegmentWriter + the one read path
+  schema.py           the corpus schema and SCHEMA_VERSION (PRAGMA user_version)
   hints.py            disambiguation / redirects / see_also / hatnote per hit
   langs.py            which languages are indexed
   serve.py            warm worker: one JSON request per line
-  cli.py              slobindex search|get|hints|langs|serve|build-bkl
-  build/bkl.py        one-time disambiguation-page set
-build_index.py        search index builder (stdlib only)
-build_links.py        link graph builder
-build_indexes.py      index the finished link graph
-build_vectors.py      int8 embedding shards (local builds; not in CI yet)
-verify_links.py       integrity + canonical-title checks
-smoke_test.py         end-to-end acceptance checks against a built index
-.github/workflows/    CI that builds links + search index (de first, en manual)
-fetch_artifacts.py    pull + verify build artifacts onto the device
-extensions/           thin client; owns the prompt guidelines, not the lookup
+  cli.py              slobindex search|get|hints|langs|serve
+  viewer/             read-only HTTP browser over a corpus
+  errors.py           domain exceptions (library code never raises SystemExit)
+  build/
+    build_corpus.py   one pass over .slob volumes -> one .db per volume
+    merge_corpus.py   volumes -> one file per language, verified
+    markup.py         rendered HTML -> markdown
+    links.py          coordinates + wikilink extraction
+    fetch_slobs.py    download volumes from the aarddict mirror
+    fetch_pageviews.py popularity source (chunk ordering)
+    dump_reader.py    [spike] wikitext dump -> (page_id, title, wikitext)
+    wikitext.py       [spike] wikitext -> markdown via pandoc
 ```
 
-## Data
+## Data: one file per language, nothing stored twice
 
-Two SQLite files per language. Nothing is stored twice.
-
-**`index/<lang>.db`** — search index, built by `build_index.py`
-
-| table | contents |
-|---|---|
-| `refs(norm, key, vol, bin, item)` | every title + alias, `norm` casefolded for lookup |
-| `fts5(key, vol, bin, item, text)` | contentless: holds the terms, not the text |
-| `art(key, vol, bin, item, snippet)` | shadow table: 1,500-char readable lead |
-| `meta(name, value)` | `lang:`, `complete:`, `built:`, `schema` per volume |
-
-Full article text is never stored; `get` reads it from the `.slob` on demand
-(~20 ms, one lzma2 bin).
-
-**`<lang>/links.db`** — link graph, built by `build_links.py` + `build_indexes.py`
+`index/<lang>.db` is the whole corpus. Every row of `articles` carries everything the
+runtime needs; the markdown lives once, in solid segments.
 
 | table | contents |
 |---|---|
-| `docs(id, key, norm, vol, bin, item, lat, lon, slug)` | one row per article |
-| `edges(src, dst)` | wikilinks between docs |
+| `articles(key, slug, lang, vol, bin, item, seg, off, len, html_bytes, md_bytes, pop)` | one row per article; `seg/off/len` are **byte** offsets into a decompressed segment |
+| `md_seg(seg, data)` | one zstd stream per segment (~1000 articles). This is where the text is |
+| `refs(norm, key, vol, bin, item)` | every title and alias, casefolded for lookup |
+| `docs(id, key, norm, vol, bin, item, lat, lon, slug)` | link-graph node per article |
+| `edges(src, dst)` | wikilinks between docs (25.7 M on dewiki) |
 | `aliases(norm, doc, key)` | redirects and surface forms → doc |
-| `lead(doc, text)` | first 240 chars, used for gloss/stop-word detection |
+| `dict(name, lang, data)` | the zstd dictionary, in the same file as the data |
+| `fts(key, vol, bin, item, text)` | **contentless** FTS5: terms only, no stored values |
+| `meta(name, value)` | `lang:`, `complete:`, `format` per volume |
 
-The link graph is what makes redirects (`Kalibration → Kalibrierung`), disambiguation
-pick-lists and neighbourhoods (`wiki_map`) single indexed queries instead of page fetches.
+**Why solid segments:** per-article zstd cannot see redundancy *between* articles. Packing
+~1000 into one stream recovers it — measured 1.462 GB → 0.457 GB (3.2×) on a real dewiki
+shard. Reading one article decompresses its whole segment (~9 MB, ~4.3 ms) and slices the
+byte range; zstd frames are not seekable at an arbitrary offset and no frame index is
+built. `segments.read_article` / `read_by_key` are the single implementation, used by both
+the lookup engine and the viewer.
 
-**`index/vec.db` + `index/vec/<vol>.<shard>.i8`** — 256-dim int8 static embeddings
-(model2vec, multilingual), brute-force scanned and optional with `--no-vec`. Built
-locally by `build_vectors.py`; CI does not produce them yet, so a CI index answers from
-title + BM25 only.
+**Why contentless FTS:** a plain-text column was 3.2× the size of the compressed markdown,
+and FTS5 external-content tables would need the text readable. Contentless stores only
+terms; snippets come from the decompressed segment.
+
+`PRAGMA user_version` carries `SCHEMA_VERSION`. A file written by another version is
+refused by the merger and the viewer rather than half-read.
 
 ## Usage
 
@@ -65,6 +78,7 @@ slobindex --lang de get "Bauhaus" --max-chars 4000
 slobindex --lang de hints "Kalibrierung"
 slobindex langs
 slobindex serve                      # warm worker for a host
+slobindex-viewer --db /tmp/corpus-de.db --port 8080
 ```
 
 From python:
@@ -82,20 +96,19 @@ decides.
 
 ## Build
 
-CI does this; runners have the RAM and disk the build needs (`edges` alone wants ~2 GB).
+CI does this; runners have the RAM and disk the build needs.
 
 ```bash
-# manually, one language
-python3 -m slobindex.build.fetch_slobs --lang de --dump 20261101 --dest /tmp/slobs
-slobindex-build-links --db /tmp/links.db --lead-chars 1500 --no-throttle /tmp/slobs/*.slob
-python3 -m slobindex.build.build_indexes --db /tmp/links.db
-slobindex-build-index --db /tmp/index.db --lang de --jobs 8 --lead 1500 /tmp/slobs/*.slob
-python3 -m slobindex.build.verify_links --db /tmp/links.db --lang de --slob-dir /tmp/slobs --sample 300
-SLOBINDEX_DATA=/tmp slobindex-smoke --lang de
+# one volume -> one part file
+python3 -m slobindex.build.fetch_slobs --lang de --dump 20261101 --dest /tmp/slobs --volume 01
+python3 -m slobindex.build.build_corpus /tmp/corpus-part-de-vol01.db /tmp/slobs/*.slob --lang de
+
+# all parts -> one file per language, then verified
+python3 -m slobindex.build.merge_corpus --parts /tmp/parts --out /tmp/out
 ```
 
-`.github/workflows/build-index.yml` runs exactly that and uploads chunked artifacts
-plus a `MANIFEST.txt` with per-file sha256. On the device:
+`.github/workflows/build-corpus.yml` runs that as a matrix (language × volume × shard),
+then `merge-corpus.yml` concatenates. On the device:
 
 ```bash
 export GITHUB_TOKEN=...              # token with actions:read
@@ -105,9 +118,9 @@ slobindex fetch-artifacts --latest  # downloads, reassembles, verifies sha256
 
 ## Client
 
-`extensions/wikipedia-offline/` exposes `wiki_search`, `wiki_read`, `wiki_map` and a web
-fallback (`web_search`, `web_read`). It calls the engine's `serve` worker, so a query
-costs no interpreter start.
+The pi extension (outside this repo: `~/.pi/agent/extensions/wikipedia-offline/`)
+exposes `wiki_search`, `wiki_read`, `wiki_map` and a web fallback (`web_search`,
+`web_read`). It calls the engine's `serve` worker, so a query costs no interpreter start.
 
 Where the two halves meet:
 
@@ -118,123 +131,21 @@ Where the two halves meet:
   shortlist to judge, to re-query when scores are flat, and to cite rather than paste.
 
 Every title in tool output is printed as a finished `[Title](https://…)` link, so no tool
-relies on the model to build a URL.
-
-## Layout on disk
-
-```
-/sdcard/wikipedia/<lang>wiki<dump>-vol-NN.slob   source dumps
-~/pi/slobwiki/index/<lang>.db                    search index
-~/pi/slobwiki/index/vec/                         vector shards
-~/pi/slobwiki/index/cache/<lang>.sqlite          disambiguation set
-~/<lang>/links.db                                link graph
-```
-
-Override with `SLOBINDEX_DATA`, `SLOB_DIR`, `LINKS_DB`.
-
-## Known limitations
-
-- `docs.norm` is diacritics-folded, so `Berlín` and `Berlin` collide; `aliases` and the
-  query side resolve by exact `key` first, but a rebuild should key on `key`.
-- Vectors are an optional pass; `--no-vec` is 3-4× faster with slightly worse recall on
-  fuzzy queries.
-- `wiki_map` needs the language's `links.db`; without one only search and read work.
-
-Wikipedia text is CC BY-SA. The indexes and link graphs are derived works and carry the
-same licence.
-
-## Markdown corpus (experimental)
-
-`build_markdown.py` converts a slob volume into one SQLite file of markdown, and
-`serve_markdown.py` browses it in a browser.
-
-```bash
-slobindex-build-markdown --db corpus.db --lang de /sdcard/wikipedia/dewiki*-vol-*.slob
-slobindex-viewer --db corpus.db --port 8080 --host 0.0.0.0
-```
-
-What the conversion keeps — the things a reader needs and the slob carries:
-headings (`##`), nested lists (`-`), tables as GFM pipe tables (the `Basisdaten`
-infobox grid included), image links with captions, footnote markers, and relative
-internal links. What it drops: the per-article `a2-article-header` table of
-contents, stylesheet `<link>`s, parsoid `data-mw-*` attributes and
-`Vorlage:/Template:` maintenance strings.
-
-Compression is **zstd with a per-language dictionary** (110 KB, trained from the
-volume and stored in the `dict` table, so the corpus is self-contained). Level 12:
-19 buys 3.7 % size for 64 % more time.
-
-Measured on 400 real articles of dewiki20261101-vol-03 (15.45 MB of source markup):
-
-| what | size | vs html |
-|---|---|---|
-| raw html | 15.45 MB | 1.00 |
-| raw markdown | 6.47 MB | 0.42 |
-| html + lzma2 (what a `.slob` holds) | 2.79 MB | 0.181 |
-| **markdown + zstd-12 + dict** | **1.78 MB** | **0.115** |
-| markdown + lzma2, no dictionary | 2.09 MB | 0.135 |
-
-So the win is **1.57x over the slob**, and it comes from dropping markup, not from the
-codec: on identical input lzma2 and zstd-19 differ by 4 %. lzma2 is not used because
-it decompresses at ~60 MB/s against zstd's ~1.4 GB/s — the viewer opens an article per
-click — and because a shared dictionary beats a stronger codec on 20 KB rows
-(1.78 vs 2.09 MB).
-
-The corpus does **not** replace the search index or the link graph; it sits beside them.
-For `de` the stack is roughly: slobs 9.7 GB, corpus ~10 GB, `index/de.db` 5.3 GB,
-`links.db` 4.8 GB.
-
-The viewer is read-only: `/`, `/search?q=`, `/a/<slug>`, `/raw/<slug>`, `/health`.
-
-## Images (optional second database)
-
-Images stay out of the corpus: text ships with the index, pictures are bulk. They go
-into `images.db`, keyed by the URL's stable part (thumbnail size and tracking query
-stripped, so one picture referenced at 120px and 330px is stored once).
-
-```bash
-slobindex-images --corpus corpus.db --images images.db --workers 2
-slobindex-viewer --db corpus.db --images images.db --port 8080 --host 0.0.0.0
-```
-
-With `--images`, the viewer rewrites every `<img src>` to `/img/<key>` and serves the
-bytes straight from the SQLite file with a one-year immutable cache header; the original
-URL is kept in `data-orig`. Without the DB the page falls back to the remote URLs.
-
-```sql
-images(url_key TEXT PRIMARY KEY, url, mime, width, height, bytes BLOB)
-meta(name, value)
-```
-
-Wikimedia rate-limits bots (HTTP 429), so the fetcher uses two workers, backs off and
-retries, and skips keys it already has. `.github/workflows/fetch-images.yml` runs the
-same thing in CI against a `corpus-<lang>` artifact.
-
-## CI
-
-| workflow | what | artifacts |
-|---|---|---|
-| `build-index.yml` | links graph + search index per language | `wiki-<lang>-<dump>` |
-| `build-corpus.yml` | markdown corpus per language (de + en matrix) | `corpus-<lang>` |
-| `fetch-images.yml` | optional images.db for a corpus | `images-<lang>` |
-
-`build-corpus` runs `de` and `en` in one matrix with `fail-fast: false`, and fails the
-job on a structural regression (headings < 90 %, tables < 35 %, links < 90 % of the
-sampled articles) so a broken corpus is never uploaded.
-
-Images are not part of the corpus. The viewer degrades in three steps: no `images.db`
-→ remote URLs everywhere; image not in the DB → that one stays remote; `/img/<key>`
-miss → 302 to the original URL carried in `?u=`.
+output has to be reassembled into something clickable.
 
 ## Development
 
 ```bash
-uv pip install -e ".[all]"      # or: pip install -e ".[build,viewer]"
-ruff check . && ty check        # lint + types (both clean)
-pytest                          # 23 tests, ~0.4 s
+uv sync --extra all
+pytest                     # fast suite, no network and no multi-GB index
+pytest -m slow             # the four tests that need a real .slob
+ruff check .
 ```
 
-The test suite uses tiny fixtures (`tests/fixtures.py`) and never touches the real
-index, the link graph or a `.slob`, so it stays sub-second. `tests/conftest.py`
-redirects `INDEX_DIR`, `LINKS_DB`, `HOME` and the vector store into `tmp_path`;
-without that the suite silently read the 4.8 GB graph and took 18 s.
+`tests/conftest.py` points every path at throwaway fixtures, so no test touches the real
+5 GB index. New behaviour gets a test at the leaf (a pure function or a fixture corpus),
+not a 40-minute CI run.
+
+## Licence
+
+MIT — see `LICENSE`. Wikipedia's text is CC BY-SA 4.0 and must stay attributed.

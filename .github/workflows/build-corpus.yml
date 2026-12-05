@@ -19,6 +19,12 @@
 # independent; the merge job concatenates them per language into the shipped file.
 name: build-corpus
 
+# Least privilege: these workflows only read the repo. Without this the
+# token inherits the repository default, which may be write-all.
+permissions:
+  contents: read
+
+
 on:
   workflow_dispatch:
     inputs:
@@ -54,7 +60,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
       - name: Install the package
         run: |
           set -euo pipefail
@@ -139,7 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
 
@@ -227,7 +233,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
 

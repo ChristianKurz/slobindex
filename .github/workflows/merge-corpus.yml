@@ -5,6 +5,12 @@
 # change in ~10 minutes instead of rebuilding every shard (~1.5 h each).
 name: merge-corpus
 
+# Least privilege: these workflows only read the repo. Without this the
+# token inherits the repository default, which may be write-all.
+permissions:
+  contents: read
+
+
 on:
   workflow_dispatch:
     inputs:
@@ -29,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
 

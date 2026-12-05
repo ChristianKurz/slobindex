@@ -119,12 +119,12 @@ def size_of(url):
 
 def image_urls(corpus_db, limit=None):
     """Every image URL in the corpus, best (largest) variant per key."""
-    from .core import _seg_dctx
+    from .segments import decompressor_for
 
     c = sqlite3.connect("file:%s?mode=ro" % corpus_db, uri=True)
     try:
         md_re = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)|src=\"(http[^\"]+)\"")
-        dctx = _seg_dctx(c)
+        dctx = decompressor_for(c)
         best = {}
         # decompress each solid segment once, then walk its articles' byte ranges
         cache = {}

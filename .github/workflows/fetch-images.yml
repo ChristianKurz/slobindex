@@ -8,6 +8,12 @@
 # backoff, and it re-runs are cheap: already-cached keys are skipped.
 name: fetch-images
 
+# Least privilege: these workflows only read the repo. Without this the
+# token inherits the repository default, which may be write-all.
+permissions:
+  contents: read
+
+
 on:
   workflow_dispatch:
     inputs:

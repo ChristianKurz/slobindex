@@ -31,6 +31,3 @@ def data_root(tmp_path, monkeypatch):
     return idx
 
 
-@pytest.fixture
-def corpus(tmp_path):
-    return fixtures.make_corpus(str(tmp_path / "corpus.db"))

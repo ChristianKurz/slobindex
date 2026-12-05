@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
+from .errors import FetchError
 from .text import human
 
 API = "https://api.github.com"
@@ -32,7 +33,7 @@ REPO = "ChristianKurz/test"
 def token(arg):
     t = arg or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if not t:
-        sys.exit("no token: pass --token or set $GITHUB_TOKEN")
+        raise FetchError("no token: pass --token or set $GITHUB_TOKEN")
     return t
 
 
@@ -58,7 +59,7 @@ def workflow_id(tok, name):
         if w["path"].endswith("/" + name) or w["name"] == name:
             _WF_CACHE[name] = w["id"]
             return w["id"]
-    raise SystemExit("no such workflow: %s" % name)
+    raise FetchError("no such workflow: %s" % name)
 
 
 def runs(tok, limit=10, workflow=None):
@@ -217,4 +218,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except FetchError as e:
+        sys.exit("fetch-artifacts: %s" % e)

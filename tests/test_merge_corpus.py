@@ -11,6 +11,7 @@ import pytest
 
 from slobindex.build import build_corpus as bc
 from slobindex.build import merge_corpus as mc
+from slobindex.errors import BuildError
 
 
 class FakeSlob:
@@ -93,7 +94,7 @@ def test_merge_drops_the_stage_table(two_parts, tmp_path):
 
 
 def test_no_parts_is_an_error(tmp_path):
-    with pytest.raises(SystemExit):
+    with pytest.raises(BuildError):
         mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
 
 
@@ -106,7 +107,7 @@ def test_language_is_parsed_from_the_part_name():
 
 def test_a_misnamed_part_fails_loudly():
     """The merge must not guess: a wrong name would file the volume under the wrong language."""
-    with pytest.raises(SystemExit, match="bad part name"):
+    with pytest.raises(BuildError, match="bad part name"):
         mc.language_of("corpus-part-01.db")
 
 
@@ -123,7 +124,7 @@ def test_a_corpus_with_orphan_edges_fails_verification(two_parts, tmp_path):
     con = sqlite3.connect(str(out / "corpus-de.db"))
     con.execute("INSERT INTO edges VALUES(999, 1000)")
     con.commit()
-    with pytest.raises(SystemExit, match="orphan edges"):
+    with pytest.raises(BuildError, match="orphan edges"):
         mc.verify_one(con, "corpus-de.db")
     con.close()
 
