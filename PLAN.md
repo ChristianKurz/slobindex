@@ -5,6 +5,12 @@ per-feature detail stays in the `## N.` sections below.
 
 ## Decisions locked in (2026-12-05)
 
+- **`page_id` is an `int`.** MediaWiki's own docs (Manual:Page ID, Manual:page table): it is
+  an auto-incremented integer primary key, unique *within one wiki*, stable across page
+  moves. There is no UUID/hash. It is the primary key for `docs` and the join key for
+  `page_props` (Wikidata QID) in Phase 5. It is *not* a cross-language id — for cross-wiki
+  identity use the Wikidata QID.
+
 - **Converter = pandoc**, `wikitext -> markdown`, replacing `mw2slob`'s rendered-HTML path
   and `markup.py`. Verified on 5 articles: math survives when `<math>` is present (215
   `$` in Kreis), coordinates/templates are dropped (acceptable — they move to Wikidata).
