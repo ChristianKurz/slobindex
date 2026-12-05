@@ -40,7 +40,19 @@ per-feature detail stays in the `## N.` sections below.
   comment after `{|`, after `|-`, inside a cell, in a caption, and on its own line all
   convert.
 
-- **Known residual, not yet fixed:** anything *else* inside a template stays literal.
+- **Malformed-table repairs** (in `repair()`): a bare `{{Template}}` line inside a `{|`
+  table (period tables, ASCII charts) is dropped; a `!-` row separator typo becomes `|-`;
+  junk in a table opener (`class= `, a bare quoted string) is dropped; empty `|-` rows
+  from template removal are collapsed. These take the 2 MB dewiki-slice failure rate
+  from 8/646 (1.2 %) to 3/646 (0.46 %).
+- **Known residual #1 (`=`-in-cell pandoc bug):** an `=` inside a table *cell content*
+  (`|i = 316|`, `|rḏj.n=j`, `|a = b|`) makes pandoc's MediaWiki reader abort the whole
+  article — it misreads the `=` as a cell-attribute marker. The 3 remaining slice
+  failures (Afroasiatische Sprachen, Body-Mass-Index, Cent) all hit this. No clean
+  general workaround without a real parser (distinguishing `attr=value` from
+  `content = content` needs the cell boundary, which pandoc owns). Candidate for an
+  upstream pandoc report.
+- **Known residual #2:** anything *else* inside a template stays literal.
   `{{nowrap|<math>2 \times 2</math>-[[Matrix (Mathematik)|Matrizen]].}}` delivers the
   formula as math but leaves `[[Matrix (Mathematik)|Matrizen]]` as raw wikitext, because
   pandoc emits the whole template as one raw span. Fixing that means resolving wikilinks

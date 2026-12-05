@@ -343,3 +343,50 @@ def test_a_comment_anywhere_in_a_table_still_converts(src):
     md, err = wikitext.convert(src)
     assert err is None, md
     assert "---" in md, md
+
+
+# ------------------------------------------------------------- malformed wiki tables
+# Four source-error classes found in the dewiki dump that make pandoc abandon the whole
+# article; repair() fixes them so the article survives.
+
+def test_bare_template_line_inside_a_table_is_dropped():
+    # a periodic-table style: consecutive {{Element|…}} rows with no `|-` (real Actinoide)
+    src = ('{| class="wikitable"\n|-'
+           '\n{{Periodisches System/Element|name=U}}\n'
+           '{{Periodisches System/Element|name=Th}}\n|-'
+           '\n| a || b\n|}')
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "a" in md and "b" in md
+    assert "Periodisches" not in md
+
+
+def test_malformed_row_separator_is_repaired():
+    # `!-` is not valid; pandoc errors and drops the article
+    src = '{| class="wikitable"\n|-\n| a || b\n!-\n| c || d\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "a" in md and "d" in md
+
+
+def test_bare_class_attribute_in_table_opener_is_dropped():
+    src = '{| class= class="wikitable toptextcells"\n|-\n| a || b\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "a" in md and "b" in md
+    assert "class=" not in md
+
+
+def test_bare_quoted_string_in_table_opener_is_dropped():
+    src = '{| class="wikitable" "float-right"\n|-\n| a || b\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "a" in md and "b" in md
+
+
+def test_valid_table_opener_attributes_are_untouched():
+    # colspan and style must survive the junk-strip
+    src = '{| class="wikitable" style="text-align:right"\n|-\n| colspan="2" | x\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "x" in md

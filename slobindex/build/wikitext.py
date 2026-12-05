@@ -70,8 +70,76 @@ def clean(wikitext):
     return repair(t)
 
 
+# A template call on its own line inside a {| table (no `|`, `!`, or `|-` row marker) is
+# table content pandoc cannot parse: the MediaWiki reader expects a row token there and
+# aborts the whole article. A period table (`{{Periodisches System/Element|…}}`) or an
+# ASCII chart (`{{ASCII-Zeichen}}`) is rendered entirely by the template, so a static
+# copy has nothing to show — the row is dropped, not half-rendered.
+#
+# A `!-` where a `|-` row separator belongs is a source typo pandoc rejects outright;
+# it is repaired to `|-` like the unclosed-table case below.
+
+def _drop_bare_table_templates(wikitext):
+    """Drop `{{…}}` lines that sit inside a `{|` table without a row marker."""
+    lines = wikitext.split("\n")
+    out, i, in_table = [], 0, False
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped.startswith("{|"):
+            in_table = True
+        if in_table and stripped.startswith("{{"):
+            # skip the template; it may span lines, so consume until its braces balance
+            depth = 0
+            while i < len(lines):
+                depth += lines[i].count("{{") - lines[i].count("}}")
+                i += 1
+                if depth <= 0:
+                    break
+            continue
+        out.append(line)
+        if in_table and "|}" in line:
+            in_table = False
+        i += 1
+    return "\n".join(out)
+
+
+def _repair_row_separators(wikitext):
+    """`!-` is not a valid MediaWiki row separator; correct the typo to `|-`."""
+    return re.sub(r"(?m)^\s*!-\s*$", "|-", wikitext)
+
+
+def _collapse_empty_rows(wikitext):
+    """After dropping template rows a `|-` following another `|-` can remain with no
+    cells between; pandoc renders that as an empty table. Collapse consecutive row
+    separators to one (line-anchored, so cell content is never touched)."""
+    lines = wikitext.split("\n")
+    out = []
+    for line in lines:
+        if line.strip() == "|-" and out and out[-1].strip() == "|-":
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+# Bad table-openers seen in the dumps abort the whole article:
+#   {| class= class="wikitable toptextcells"   (a bare `class=` with no value)
+#   {| class="wikitable" "float-right"          (a bare quoted string, no attribute name)
+# Both are source typos; the harmless fix is to drop the junk token, keeping the real
+# attribute. `class=` -> ``, a bare `"..."` -> ``.
+_TBL_OPENER_JUNK = re.compile(r"(class=\s*)(?=\s)|(?<![=a-zA-Z0-9])\s\"[^\"]*\"")
+
+def _repair_table_openers(wikitext):
+    """Drop junk tokens from `{|` openers that pandoc rejects."""
+    def fix(line):
+        if not line.strip().startswith("{|"):
+            return line
+        return _TBL_OPENER_JUNK.sub("", line)
+    return "\n".join(fix(ln) for ln in wikitext.split("\n"))
+
+
 def repair(wikitext):
-    """Close constructs left open at end-of-article.
+    """Close malformed constructs that make pandoc abandon the whole article.
 
     The dumps contain articles whose last table is never closed (`{|` with no `|}`), and
     pandoc answers that with "unexpected end of input" and abandons the whole article —
@@ -79,6 +147,10 @@ def repair(wikitext):
     (0 -> 184 of 195). Braces are left alone: the 54 orphan `}}` inside `<math>` in the
     same article are LaTeX the formula source itself got wrong, and pandoc renders them.
     """
+    wikitext = _drop_bare_table_templates(wikitext)
+    wikitext = _repair_row_separators(wikitext)
+    wikitext = _collapse_empty_rows(wikitext)
+    wikitext = _repair_table_openers(wikitext)
     opens, closes = wikitext.count("{|"), wikitext.count("|}")
     if opens > closes:
         return wikitext.rstrip() + "\n" + "|}\n" * (opens - closes)
