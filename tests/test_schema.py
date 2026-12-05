@@ -47,3 +47,56 @@ def test_insert_arity_agrees_with_the_schema():
     row = ("K", "K_slug", "de", "v", 0, 1, 0, 0, 2, 100, 50, 7)  # 12 values
     con.execute("INSERT OR REPLACE INTO articles VALUES%s" % ph, row)
     assert con.execute("SELECT count(*) FROM articles").fetchone()[0] == 1
+
+
+# ------------------------------------------------------------ schema versioning
+# A corpus written by another pipeline version must be refused, not half-read: the old
+# viewer selected a `md` column that no longer existed and only failed at request time.
+
+def test_a_fresh_corpus_carries_the_current_version():
+    import sqlite3
+
+    from slobindex.schema import SCHEMA, SCHEMA_VERSION, stamp, version_of
+
+    con = sqlite3.connect(":memory:")
+    con.executescript(SCHEMA)
+    stamp(con)
+    assert version_of(con) == SCHEMA_VERSION
+
+
+def test_an_unversioned_file_is_version_zero_not_an_error():
+    import sqlite3
+
+    from slobindex.schema import check_version, version_of
+
+    con = sqlite3.connect(":memory:")
+    con.executescript("CREATE TABLE t(x)")
+    assert version_of(con) == 0
+    try:
+        check_version(con, "old.db")
+    except ValueError as e:
+        assert "schema version 0" in str(e)
+    else:
+        raise AssertionError("an unversioned file must be refused")
+
+
+def test_version_can_be_read_from_an_attached_database():
+    """The merger checks each part through 'PRAGMA w.user_version'."""
+    import os
+    import sqlite3
+    import tempfile
+
+    from slobindex.schema import SCHEMA, SCHEMA_VERSION, check_version, stamp
+
+    d = tempfile.mkdtemp()
+    part = os.path.join(d, "part.db")
+    con = sqlite3.connect(part)
+    con.executescript(SCHEMA)
+    stamp(con)
+    con.commit()
+    con.close()
+
+    main = sqlite3.connect(":memory:")
+    main.execute("ATTACH DATABASE ? AS w", (part,))
+    check_version(main, "part.db", schema="w")      # must not raise
+    assert SCHEMA_VERSION >= 1

@@ -17,6 +17,10 @@ SLOB_DIR = os.environ.get("SLOB_DIR", "/sdcard/wikipedia")
 DIRS = [INDEX_DIR]
 WORD = re.compile(r"\w+", re.U)
 
+# Upper bound accepted for a solid segment's zstd window. Measured: level 19 declares
+# window_log=23 (8 MB) for multi-MB segments, so this is 16x headroom.
+MAX_SEG_WINDOW = 2**27
+
 
 class Index:
     """One open index: path config plus the process-local caches.
@@ -297,7 +301,9 @@ def _seg_dctx(con, index=None):
         row = con.execute("SELECT data FROM dict LIMIT 1").fetchone()
         d = zstd.ZstdDecompressor(
             dict_data=zstd.ZstdCompressionDict(row[0]) if row else None,
-            max_window_size=2**31 - 1,
+            # Bounded, not 2 GB: level-19 segments declare an 8 MB window (measured), so
+            # 128 MB is pure headroom while a corrupt frame cannot ask for gigabytes.
+            max_window_size=MAX_SEG_WINDOW,
         )
         index.dctx[key] = d
     return d

@@ -24,7 +24,7 @@ import time
 import zstandard as zstd
 
 from .. import slobread
-from ..schema import ARTICLES, DOCS, FTS_WITH_ROWID, SCHEMA
+from ..schema import ARTICLES, DOCS, FTS_WITH_ROWID, SCHEMA, stamp
 from ..segments import SegmentWriter
 from ..text import fold
 from . import links
@@ -246,6 +246,7 @@ def build(db_path, slob_paths, lang, jobs=0, limit=None, verbose=True,
     con = sqlite3.connect(db_path)
     con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;" + SCHEMA)
     con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("format", "unified-1"))
+    stamp(con)
     con.commit()
 
     t0 = time.time()

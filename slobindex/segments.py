@@ -81,7 +81,7 @@ class SegmentReader:
         # A frame index (not built yet) would let this decompress only the window.
         dctx = zstd.ZstdDecompressor(
             dict_data=zstd.ZstdCompressionDict(self.dict_data) if self.dict_data else None,
-            max_window_size=2**31 - 1,
+            max_window_size=2**27,      # level 19 declares 8 MB; see core.MAX_SEG_WINDOW
         )
         plain = dctx.decompress(stream)
         return plain[off : off + length].decode("utf-8", "replace")

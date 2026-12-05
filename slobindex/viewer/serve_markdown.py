@@ -445,6 +445,18 @@ def main():
     DB, IMAGES = a.db, a.images
     if not os.path.exists(DB):
         sys.exit("no such db: %s" % DB)
+    # Fail here, not on the first request: a corpus from another pipeline version used to
+    # look fine until a handler selected a column that no longer existed.
+    from ..schema import SCHEMA_VERSION, version_of
+
+    c = con()
+    try:
+        got = version_of(c)
+    finally:
+        c.close()
+    if got != SCHEMA_VERSION:
+        sys.exit("%s: schema version %d, this viewer reads %d — rebuild the corpus"
+                 % (DB, got, SCHEMA_VERSION))
     srv = ThreadingHTTPServer((a.host, a.port), H)
     print("serving %s on http://%s:%d/  (%s)" % (DB, a.host, a.port, stats()), flush=True)
     try:

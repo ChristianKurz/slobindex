@@ -118,6 +118,30 @@ delegate-and-re-run) all regressed formula loss from the 0 baseline to +36/+227.
 The math contract is already met; template rendering is cosmetic. Revisiting it requires
 `mwparserfromhell`, which the project has chosen not to add.
 
+### Solid segments: compressor settings measured (decided)
+
+Run on 30.4 MB of real markdown (643 dewiki articles converted through `wikitext`),
+segment sizes 120 and 643 articles, zstd level 19:
+
+| variant | ratio (120) | ratio (643) | compress time |
+|---|---|---|---|
+| plain `level=19` (current) | 4.11x | 4.34x | 10.4 s |
+| `window_log=23` + LDM | 4.11x | 4.34x | 11.7 s |
+| `window_log=27` + LDM | 4.11x | 4.41x | 12.0 s |
+
+Conclusions, so nobody re-runs this:
+
+- **Long-distance matching is not worth it.** 0 % gain at 120-article segments (which fit
+  inside the window anyway), 1.7 % at 30 MB, for +13–15 % CPU.
+- **`window_log` needs no pinning.** Level 19 already declares `window_log=23` (8 MB) for
+  multi-MB segments — measured from the frame header. Pinning it changes nothing today;
+  it only guards against a future level change.
+- **What did need fixing was the reader.** It accepted a **2 GB** window
+  (`max_window_size=2**31-1`). Now bounded at 128 MB (16x the 8 MB we actually produce),
+  so a corrupt frame cannot ask for gigabytes.
+- Level-19 compression costs ~35 MB of working memory on a 30 MB segment, so 4 workers
+  stay well under the phone's budget.
+
 ### Phase 3 — the chunk-assignment build (your 4-step plan)
 
 6. **`plan` job** produces the global `chunk_assign.tsv` (chunk_id, key, page_id, rank)

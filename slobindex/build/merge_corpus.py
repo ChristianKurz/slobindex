@@ -20,6 +20,8 @@ import sys
 
 from ..schema import (
     DOCS_SEL,  # single source of truth
+    check_version,
+    stamp,
 )
 
 
@@ -81,6 +83,13 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
 
         for f in files:
             con.execute("ATTACH DATABASE ? AS w", (f,))
+            # A part written by another schema version must not be merged: the column
+            # sets would not line up and the result would look healthy but be wrong.
+            try:
+                check_version(con, os.path.basename(f), schema="w")
+            except ValueError as e:
+                con.execute("DETACH DATABASE w")
+                raise ValueError("%s\n  (part: %s)" % (e, f)) from None
             # docs.id and edges(src,dst) are per-volume too: every part starts at 1.
             # Insert docs without their id, then rebuild edges by resolving the
             # endpoint keys, so nothing depends on a part's local numbering.
@@ -118,6 +127,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # every rowid, so the FTS rowid link must be built AFTER this, from fts_stage,
         # or search silently joins to the wrong articles.
         _reorder_by_popularity(con)
+        stamp(con)
         con.execute(
             "INSERT INTO fts(key,vol,bin,item,text,rowid)"
             " SELECT s.key, s.vol, s.bin, s.item, s.text, a.rowid"
