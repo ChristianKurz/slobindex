@@ -57,13 +57,14 @@ per-feature detail stays in the `## N.` sections below.
   junk in a table opener (`class= `, a bare quoted string) is dropped; empty `|-` rows
   from template removal are collapsed. These take the 2 MB dewiki-slice failure rate
   from 8/646 (1.2 %) to 3/646 (0.46 %).
-- **Known residual #1 (`=`-in-cell pandoc bug):** an `=` inside a table *cell content*
-  (`|i = 316|`, `|rḏj.n=j`, `|a = b|`) makes pandoc's MediaWiki reader abort the whole
-  article — it misreads the `=` as a cell-attribute marker. The 3 remaining slice
-  failures (Afroasiatische Sprachen, Body-Mass-Index, Cent) all hit this. No clean
-  general workaround without a real parser (distinguishing `attr=value` from
-  `content = content` needs the cell boundary, which pandoc owns). Candidate for an
-  upstream pandoc report.
+- **Known residual #1 (`=`-in-cell pandoc bug, now reported):** an `=` inside a table
+  *cell content* (`|i = 316|`, `|rḏj.n=j`, `|a = b|`) makes pandoc's MediaWiki reader
+  abort the whole article — `cellsep` runs `parseAttrs` even for an attribute-free cell,
+  so the `=` in plain content is misread as `attr = value`. **Reported as
+  [jgm/pandoc#12191]** (likely a regression from #8231's `rowspan`/`colspan` attribute
+  support). Affects only the shelved wikitext spike, not the `.slob` production path.
+  The 3 remaining slice failures (Afroasiatische Sprachen, Body-Mass-Index, Cent) all
+  hit this.
 - **Known residual #2:** anything *else* inside a template stays literal.
   `{{nowrap|<math>2 \times 2</math>-[[Matrix (Mathematik)|Matrizen]].}}` delivers the
   formula as math but leaves `[[Matrix (Mathematik)|Matrizen]]` as raw wikitext, because
