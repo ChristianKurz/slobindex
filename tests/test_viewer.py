@@ -51,3 +51,70 @@ def test_canonical_key_ignores_size_and_query():
     a = sm._img_key("http://thumb.wikimedia.org/wikipedia/commons/thumb/e/ea/X.svg/40px-X.svg.png?utm_source=a")
     b = sm._img_key("http://thumb.wikimedia.org/wikipedia/commons/thumb/e/ea/X.svg/330px-X.svg.png")
     assert a == b
+
+
+# ------------------------------------------------------- reading the real corpus
+# These cover the bug that made the viewer useless: it selected `md` from `articles`,
+# a column that became seg/off/len + md_seg. Nothing caught it because only the image
+# rewriting was tested.
+
+import sqlite3  # noqa: E402
+
+import pytest  # noqa: E402
+
+from slobindex import schema  # noqa: E402
+from slobindex.viewer import serve_markdown as sv  # noqa: E402
+
+
+@pytest.fixture
+def viewer(tmp_path):
+    """A current-schema corpus pointed at by the viewer's module-global DB."""
+    from . import fixtures
+
+    path = str(tmp_path / "de.db")
+    fixtures.make_index(path)
+    c = sqlite3.connect(path)
+    schema.stamp(c)
+    c.commit()
+    c.close()
+    sv.DB = path
+    sv._DCTX.clear()
+    yield sv
+    sv.DB = None
+
+
+def test_viewer_reads_an_article_from_its_solid_segment(viewer):
+    a = viewer.get_article("Bauhaus")
+    assert a is not None
+    assert a["key"] == "Bauhaus"
+    assert "Kunstschule" in a["md"]
+
+
+def test_viewer_get_article_accepts_space_and_case_forms(viewer):
+    for form in ("Bauhaus_Galan", "Bauhaus Galan", "bauhaus galan"):
+        a = viewer.get_article(form)
+        assert a is not None, form
+        assert a["key"] == "Bauhaus Galan", form
+
+
+def test_viewer_search_returns_title_hits_with_snippets(viewer):
+    hits = viewer.search("Bauhaus")
+    keys = [h[1] for h in hits]
+    assert "Bauhaus" in keys
+    assert all(h[3] for h in hits)          # every hit carries a snippet
+
+
+def test_viewer_search_uses_the_fts_index_for_body_terms(viewer):
+    """'Großkatze' is not in any title; only the FTS row knows it."""
+    hits = viewer.search("Großkatze")
+    assert [h[1] for h in hits] == ["Tiger"]
+
+
+def test_viewer_search_on_a_missing_term_returns_nothing(viewer):
+    assert viewer.search("Hasenpfeffer") == []
+
+
+def test_viewer_stats_read_the_segment_table(viewer):
+    st = viewer.stats()
+    assert st["articles"] == 6
+    assert st["zstd_mb"] >= 0

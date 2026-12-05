@@ -26,7 +26,7 @@ import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import zstandard as zstd
+from .. import segments
 
 DB = None
 IMAGES = None      # optional second sqlite: url_key -> bytes (fetch_images.py)
@@ -80,17 +80,12 @@ def con():
     return c
 
 
+_DCTX = {}
+
+
 def decompressor(c, lang):
     """zstd context for one language, built once from the corpus' own dictionary."""
-    if lang not in _DCTX:
-        try:
-            row = c.execute("SELECT data FROM dict WHERE lang=? LIMIT 1", (lang,)).fetchone()
-        except sqlite3.OperationalError:
-            row = None
-        _DCTX[lang] = zstd.ZstdDecompressor(
-            dict_data=zstd.ZstdCompressionDict(row[0]) if row else None
-        )
-    return _DCTX[lang]
+    return segments.decompressor_for(c, lang, _DCTX)
 
 
 _KEY = None
@@ -173,6 +168,7 @@ def rewrite_images(html_text):
 
 
 def get_article(slug):
+    """One article by slug, key or case-insensitive key. None when absent."""
     c = con()
     try:
         # Accept the decoded slug, the escaped one, and the space form: links in the
@@ -184,20 +180,21 @@ def get_article(slug):
         r = None
         for v in tries:
             r = c.execute(
-                "SELECT key, slug, lang, md FROM articles WHERE slug=? OR key=? LIMIT 1", (v, v)
+                "SELECT key, slug, lang, seg, off, len FROM articles WHERE slug=? OR key=? LIMIT 1",
+                (v, v),
             ).fetchone()
             if r:
                 break
         if not r:
             r = c.execute(
-                "SELECT key, slug, lang, md FROM articles WHERE key=? COLLATE NOCASE LIMIT 1", (tries[0],)
+                "SELECT key, slug, lang, seg, off, len FROM articles WHERE key=? COLLATE NOCASE LIMIT 1",
+                (tries[0],),
             ).fetchone()
-        md = decompressor(c, r["lang"]).decompress(r["md"], max_output_size=16 << 20) if r else None
+        if not r:
+            return None
+        md = segments.read_article(c, r["seg"], r["off"], r["len"], r["lang"], _DCTX)
     finally:
         c.close()
-    if not r:
-        return None
-    md = (md or b"").decode("utf-8", "replace")
     return {"key": r["key"], "slug": r["slug"], "md": md}
 
 
@@ -219,42 +216,70 @@ def stats():
 
 
 def search(q, limit=30):
-    """Title match is indexed; body match decompresses, which is fine for a viewer.
+    """Rank articles by FTS over the corpus' own index, with a markdown snippet.
 
-    The corpus stores no plain-text column (it was 3.2x the size of the compressed
-    markdown and nothing else read it), so the body scan decodes the markdown.
+    The corpus stores no plain-text column, so the snippet comes from the decompressed
+    solid segment — one decompression per distinct segment hit, not per article.
+
+    Title hits are tried first (the `key` index), then the FTS index. The old version
+    scanned `WHERE key NOT LIKE ?`, which read arbitrary rows and decompressed one blob
+    per article; that both missed real hits and scaled with table size.
     """
     c = con()
     try:
         like = "%" + q.replace("%", "").replace("_", "") + "%"
-        rows = c.execute(
-            "SELECT key, slug, lang, md FROM articles WHERE key LIKE ? LIMIT ?", (like, limit)
-        ).fetchall()
-        if len(rows) < limit:
-            rows += c.execute(
-                "SELECT key, slug, lang, md FROM articles WHERE key NOT LIKE ? LIMIT ?",
-                (like, limit * 4),
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT key, slug, lang, seg, off, len FROM articles WHERE key LIKE ? LIMIT ?",
+                (like, limit),
             ).fetchall()
+        ]
+        if len(rows) < limit:
+            try:
+                rows += [
+                    dict(r)
+                    for r in c.execute(
+                        "SELECT a.key, a.slug, a.lang, a.seg, a.off, a.len FROM fts "
+                        "JOIN articles a ON a.rowid = fts.rowid "
+                        "WHERE fts MATCH ? ORDER BY bm25(fts, 1.0) LIMIT ?",
+                        (_fts_query(q), limit),
+                    ).fetchall()
+                ]
+            except sqlite3.OperationalError:
+                pass          # no fts table in this corpus: title hits only
+        # de-duplicate: a title hit can also be an fts hit
+        seen, uniq = set(), []
+        for r in rows:
+            if r["key"] in seen:
+                continue
+            seen.add(r["key"])
+            uniq.append(r)
+
+        ql = q.casefold()
+        hits = []
+        for r in uniq:
+            try:
+                t = segments.read_article(c, r["seg"], r["off"], r["len"], r["lang"], _DCTX)
+            except Exception:
+                continue
+            kc = r["key"].casefold()
+            if ql not in t.casefold() and ql not in kc:
+                continue
+            good = kc == ql or kc.startswith(ql)
+            i = t.casefold().find(ql)
+            snip = t[max(0, i - 90): i + 260].strip() if i >= 0 else t[:240].strip()
+            hits.append((0 if good else 1, r["key"], r["slug"], snip))
+        hits.sort(key=lambda h: (h[0], -len(h[3])))
+        return hits[:limit]
     finally:
         c.close()
-    ql = q.casefold()
-    hits = []
-    for r in rows:
-        try:
-            t = decompressor(c, r["lang"]).decompress(r["md"], max_output_size=16 << 20).decode(
-                "utf-8", "replace"
-            )
-        except Exception:
-            continue
-        if ql not in t.casefold() and ql not in r["key"].casefold():
-            continue
-        t = t[:2400]
-        good = r["key"].casefold() == ql or r["key"].casefold().startswith(ql)
-        i = t.casefold().find(ql)
-        snip = t[max(0, i - 90): i + 260].strip() if i >= 0 else t[:240].strip()
-        hits.append((0 if good else 1, r["key"], r["slug"], snip))
-    hits.sort(key=lambda h: (h[0], -len(h[3])))
-    return hits[:limit]
+
+
+def _fts_query(q):
+    """FTS5 string literal: quote every token so user punctuation cannot be syntax."""
+    toks = [t.replace('"', '""') for t in q.split() if t.strip('"')]
+    return " OR ".join('"%s"' % t for t in toks) if toks else '""'
 
 
 def render_markdown(md):

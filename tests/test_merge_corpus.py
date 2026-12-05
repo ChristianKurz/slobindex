@@ -259,3 +259,47 @@ def test_search_still_works_after_the_popularity_reorder(tmp_path, monkeypatch):
         hits = core.search(word, "de", 3, index=idx)
         titles = [h["title"] for h in hits]
         assert expect in titles, "%r should find %s, got %r" % (word, expect, titles)
+
+
+# --------------------------------------------------- decompressor cache identity
+# Caches must not be keyed on id(con): Python reuses ids after a connection is collected,
+# so a German decompressor can be handed an English connection and return silent garbage.
+
+def test_decompressor_cache_is_keyed_per_database_file(tmp_path):
+    import sqlite3
+
+    from slobindex import segments
+
+    a = str(tmp_path / "de.db")
+    b = str(tmp_path / "en.db")
+    for p in (a, b):
+        c = sqlite3.connect(p)
+        c.execute("CREATE TABLE dict(name TEXT, lang TEXT, data BLOB)")
+        c.execute("INSERT INTO dict VALUES('wiki:x', NULL, NULL)")
+        c.commit()
+        c.close()
+
+    assert segments.db_id(sqlite3.connect(a)) != segments.db_id(sqlite3.connect(b))
+
+    cache = {}
+    ca = sqlite3.connect(a)
+    cb = sqlite3.connect(b)
+    segments.decompressor_for(ca, None, cache)
+    segments.decompressor_for(cb, None, cache)
+    assert len(cache) == 2, "two corpora must not share one cached decompressor"
+
+
+def test_decompressor_cache_still_uses_language_when_known(tmp_path):
+    import sqlite3
+
+    from slobindex import segments
+
+    p = str(tmp_path / "corpus.db")
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE dict(name TEXT, lang TEXT, data BLOB)")
+    c.execute("INSERT INTO dict VALUES('wiki:de','de',NULL)")
+    c.commit()
+    cache = {}
+    segments.decompressor_for(c, "de", cache)
+    assert list(cache) == ["de"], cache
+    c.close()

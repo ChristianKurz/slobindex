@@ -5,9 +5,13 @@ recovers only a little. Packing a segment's articles into a single stream lets t
 compressor match boilerplate across them the way the slob's LZMA2-over-bins does.
 Measured on a real dewiki shard: 1.462 GB per-article -> 0.457 GB solid, 3.2x smaller.
 
-Layout: `md_seg(seg, data)` holds one zstd stream; `articles.seg/off/len` point into it.
-zstd frames are seekable, so reading one article decompresses only a window at its
-offset rather than the whole segment.
+Layout: `md_seg(seg, data)` holds one zstd stream; `articles.seg/off/len` are **byte**
+offsets into that stream once decompressed. Reading one article therefore decompresses
+its whole segment (~9 MB) and slices the range — zstd frames are not seekable at an
+arbitrary offset, and a per-frame index is not built. Measured: ~4.3 ms per segment.
+
+`read_article` / `read_by_key` are the one implementation, used by both the lookup
+engine (core) and the viewer.
 """
 
 from __future__ import annotations
@@ -22,7 +26,6 @@ SEGMENT_ARTICLES = 1000
 
 class SegmentWriter:
     """Collect articles, then emit (seg, off, len) rows and the stream itself."""
-
     def __init__(self, level=19, dict_data=None, per_segment=SEGMENT_ARTICLES):
         self.level = level
         self.dict_data = dict_data
@@ -58,30 +61,69 @@ class SegmentWriter:
         return self.segments, self.offsets
 
 
-class SegmentReader:
-    """Decompress an article's markdown from its segment, caching the dictionary."""
+# ------------------------------------------------------------------ reading
+# One implementation used by both the lookup engine (core) and the viewer, so a change to
+# the layout touches one file. A corpus written before solid segments (per-article `md`
+# blobs) is not supported here — `schema.check_version` refuses those files.
 
-    def __init__(self, con, dict_data=None):
-        self.con = con
-        self.dict_data = dict_data
-        self._segments = {}
+# Level-19 segments declare window_log=23 (8 MB); 128 MB is pure headroom, so a corrupt
+# frame cannot ask a phone for gigabytes.
+SEG_WINDOW_MAX = 2**27
 
-    def _stream(self, seg):
-        data = self._segments.get(seg)
-        if data is None:
-            row = self.con.execute("SELECT data FROM md_seg WHERE seg=?", (seg,)).fetchone()
-            data = self._segments[seg] = row[0] if row else b""
-        return data
 
-    def read(self, seg, off, length):
-        stream = self._stream(seg)
-        if not stream:
-            return ""
-        # zstd streams decompress whole; the offset/length select the article afterwards.
-        # A frame index (not built yet) would let this decompress only the window.
-        dctx = zstd.ZstdDecompressor(
-            dict_data=zstd.ZstdCompressionDict(self.dict_data) if self.dict_data else None,
-            max_window_size=2**27,      # level 19 declares 8 MB; see core.MAX_SEG_WINDOW
-        )
-        plain = dctx.decompress(stream)
-        return plain[off : off + length].decode("utf-8", "replace")
+def db_id(con):
+    """Stable identity for a connection: its database file path.
+
+    Caches must not be keyed on `id(con)`: Python reuses ids after a connection is
+    collected, so a German decompressor could be handed an English connection and return
+    silent garbage.
+    """
+    try:
+        row = con.execute("PRAGMA database_list").fetchone()
+    except Exception:
+        return ":unknown:"
+    return (row[2] if row else "") or ":memory:"
+
+
+def decompressor_for(con, lang=None, cache=None):
+    """zstd decompressor for this corpus' dictionary, cached in `cache`.
+
+    The cache key is the language when known (one corpus per language), otherwise the
+    database path — never the connection object.
+    """
+    key = lang or db_id(con)
+    if cache is not None and key in cache:
+        return cache[key]
+    try:
+        if lang:
+            row = con.execute("SELECT data FROM dict WHERE lang=? LIMIT 1", (lang,)).fetchone()
+        else:
+            row = con.execute("SELECT data FROM dict LIMIT 1").fetchone()
+    except Exception:
+        row = None
+    d = zstd.ZstdDecompressor(
+        dict_data=zstd.ZstdCompressionDict(row[0]) if row and row[0] else None,
+        max_window_size=SEG_WINDOW_MAX,
+    )
+    if cache is not None:
+        cache[key] = d
+    return d
+
+
+def read_article(con, seg, off, length, lang=None, cache=None):
+    """Markdown for one article, sliced out of its decompressed segment."""
+    row = con.execute("SELECT data FROM md_seg WHERE seg=?", (seg,)).fetchone()
+    if not row or row[0] is None:
+        return ""
+    plain = decompressor_for(con, lang, cache).decompress(row[0], max_output_size=64 << 20)
+    return plain[off:off + length].decode("utf-8", "replace")
+
+
+def read_by_key(con, key, lang=None, cache=None):
+    """Markdown for `key`, or None when the article is not in this corpus."""
+    row = con.execute(
+        "SELECT seg, off, len FROM articles WHERE key=? LIMIT 1", (key,)
+    ).fetchone()
+    if not row:
+        return None
+    return read_article(con, row[0], row[1], row[2], lang, cache)

@@ -6,7 +6,7 @@ from typing import TypedDict
 
 import zstandard as zstd
 
-from . import slobread
+from . import segments, slobread
 from .text import fold
 
 # Data lives outside the package so it survives upgrades; override with env for tests.
@@ -249,13 +249,10 @@ def _bm25_hits(con, terms, limit=40):
 def _decompress(con, blob, index=None):
     """zstd(markdown) -> markdown, using the dictionary stored in the same file."""
     index = index or _default
-    key = id(con)
-    d = index.dctx.get(key)
-    if d is None:
-        row = con.execute("SELECT data FROM dict LIMIT 1").fetchone()
-        d = zstd.ZstdDecompressor(dict_data=zstd.ZstdCompressionDict(row[0])) if row else \
-            zstd.ZstdDecompressor()
-        index.dctx[key] = d
+    try:
+        d = segments.decompressor_for(con, None, index.dctx)
+    except zstd.ZstdError:
+        return ""
     try:
         return d.decompress(blob, max_output_size=16 << 20).decode("utf-8", "replace")
     except Exception:
@@ -269,7 +266,7 @@ def _has_art(con, index=None):
     `art` shadow table. Both pair with a contentless fts, so the join is the same.
     """
     index = index or _default
-    key = id(con)
+    key = segments.db_id(con)
     if key not in index.art_cache:
         for probe in ("SELECT 1 FROM articles LIMIT 1", "SELECT 1 FROM art LIMIT 1"):
             try:
@@ -292,21 +289,14 @@ def _text_table(con):
         return "art"
 
 
-def _seg_dctx(con, index=None):
-    """Decompressor for solid segments, built once per connection from the dict."""
-    index = index or _default
-    key = ("seg", id(con))
-    d = index.dctx.get(key)
-    if d is None:
-        row = con.execute("SELECT data FROM dict LIMIT 1").fetchone()
-        d = zstd.ZstdDecompressor(
-            dict_data=zstd.ZstdCompressionDict(row[0]) if row else None,
-            # Bounded, not 2 GB: level-19 segments declare an 8 MB window (measured), so
-            # 128 MB is pure headroom while a corrupt frame cannot ask for gigabytes.
-            max_window_size=MAX_SEG_WINDOW,
-        )
-        index.dctx[key] = d
-    return d
+def _dctx_cache(index=None):
+    """Per-Index cache handed to segments.decompressor_for.
+
+    Keyed by language inside the cache, not by `id(con)`: `id()` is reused after a
+    connection is collected, so an id-keyed cache can hand a German decompressor to an
+    English segment and silently return garbage.
+    """
+    return (index or _default).dctx
 
 
 def _snippet(con, title, query, width=420, index=None):
@@ -577,19 +567,19 @@ def _corpus_md(con, key, index):
     if tbl != "articles":
         return None
     row = con.execute(
-        "SELECT a.seg, a.off, a.len, s.data FROM articles a "
-        "LEFT JOIN md_seg s ON s.seg = a.seg WHERE a.key=? LIMIT 1", (key,)
+        "SELECT seg, off, len FROM articles WHERE key=? LIMIT 1", (key,)
     ).fetchone()
     if not row:
         return None
-    seg, off, ln, data = row
-    if data is not None:
-        # solid segment: decompress the stream once, slice this article's range
+    seg, off, ln = row
+    if ln is not None and con.execute(
+            "SELECT 1 FROM md_seg WHERE seg=? LIMIT 1", (seg,)).fetchone():
+        # solid segment: one shared implementation, in segments.py. Only decompression
+        # failures are tolerated here — a bare `except Exception` used to hide real bugs
+        # (it swallowed a NameError and silently fell back to the slob path).
         try:
-            dctx = _seg_dctx(con, index)
-            plain = dctx.decompress(data, max_output_size=64 << 20)
-            return plain[off : off + ln].decode("utf-8", "replace")
-        except Exception:
+            return segments.read_article(con, seg, off, ln, cache=_dctx_cache(index))
+        except (zstd.ZstdError, sqlite3.Error):
             return None
     # legacy layout: md was a per-article zstd blob
     blob = con.execute("SELECT md FROM articles WHERE key=? LIMIT 1", (key,)).fetchone()
