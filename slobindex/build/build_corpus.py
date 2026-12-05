@@ -522,7 +522,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", required=True)
     ap.add_argument("--lang", required=True)
-    ap.add_argument("--limit", type=int, default=None, help="articles per volume (debug)")
+    ap.add_argument("--limit", type=int, default=None,
+                    help="articles PER WORKER (debug): with --jobs 1 the first N refs, "
+                         "i.e. the N most-viewed when --popularity is given")
     ap.add_argument("--jobs", type=int, default=0, help="worker processes")
     ap.add_argument("--chunk-size", type=int, default=CHUNK_SIZE,
                     help="articles per worker task (default %d)" % CHUNK_SIZE)

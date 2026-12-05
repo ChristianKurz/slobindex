@@ -19,22 +19,52 @@ import sys
 import time
 import urllib.request
 
+from ..errors import FetchError
+
 BASE = "https://dumps.wikimedia.org/other/pageview_complete/monthly"
 UA = "slobindex/1.0 (offline wikipedia)"
 
-# Rows are: wiki \t title \t pageid? \t daily_total \t hourly. 2020+ has a page id, in
-# which case the daily total is the 4th field; earlier rows have 5 fields (no page id)
-# and the total is also the 4th (page id absent). Reading by field position is fragile,
-# so split on tab and take the LAST numeric-ish field as the total, hourly excluded.
-def _parse_total(fields):
-    # fields: [wiki, title, (pageid), daily_total, hourly]
-    # hourly is a letter string (A..X); daily_total is the only integer among the last two.
-    for f in reversed(fields[1:]):
+# The current `pageview_complete` rows are SPACE-separated with six fields:
+#
+#     wiki  title  pageid|"null"  access-method  total  hourly
+#     de.wikipedia  Berlin  1234  desktop  5678  A1B2...
+#
+# The title is underscore-encoded (`Main_Page`), and the access method splits the traffic
+# three ways (desktop, mobile-web, mobile-app), so a title's total is the SUM over those.
+#
+# This used to split on TAB, which silently matched nothing against the space-separated
+# file: the artifact uploaded as `pageviews-de` was an empty file and popularity ordering
+# never happened in any build. Rows from the older tab-separated layout are still
+# accepted, because older months remain online.
+_ACCESS = ("desktop", "mobile-web", "mobile-app")
+
+
+def parse_row(line):
+    """(wiki, title, total) for one row, or None when the line is not a data row.
+
+    `title` has its underscores turned back into spaces so it matches `refs.key`.
+    """
+    if not line:
+        return None
+    line = line.rstrip("\r\n")
+    if not line:
+        return None
+    parts = line.split(" ")
+    if len(parts) == 6 and parts[3] in _ACCESS:
         try:
-            return int(f)
+            total = int(parts[4])
         except ValueError:
-            continue
-    return 0
+            return None
+        return parts[0], parts[1].replace("_", " "), total
+    # legacy tab-separated: wiki, title, [pageid], total, hourly
+    fields = line.split("\t")
+    if len(fields) >= 4:
+        for f in reversed(fields[1:]):
+            try:
+                return fields[0], fields[1], int(f)
+            except ValueError:
+                continue
+    return None
 
 
 def fetch(lang, month, out_path):
@@ -66,18 +96,27 @@ def fetch(lang, month, out_path):
                 if not line:
                     continue
                 n += 1
-                fields = line.decode("utf-8", "replace").split("\t")
-                if len(fields) < 2 or fields[0] != match:
+                row = parse_row(line.decode("utf-8", "replace"))
+                if row is None or row[0] != match:
                     continue
-                total = _parse_total(fields)
+                _wiki, title, total = row
                 if total <= 0:
                     continue
-                totals[fields[1]] = totals.get(fields[1], 0) + total
+                totals[title] = totals.get(title, 0) + total
                 keep += 1
             if n % 5_000_000 == 0:
                 print("  %d rows, %d kept (%.0fs)" % (n, keep, time.time() - t0), flush=True)
     finally:
         resp.close()
+
+    # A silent empty result is a format change, not an empty wiki: this is how the
+    # space-separated layout went unnoticed (the artifact was a 0-byte file and every
+    # build ran without popularity ordering). Fail instead of writing nothing.
+    if not totals:
+        raise FetchError(
+            "%s: no rows for %s in %d lines — the dump format changed?"
+            % (url, wiki, n)
+        )
 
     # most-viewed first
     ranked = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
@@ -94,7 +133,10 @@ def main(argv=None):
     ap.add_argument("--month", required=True, help="YYYY-MM")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    fetch(a.lang, a.month, a.out)
+    try:
+        fetch(a.lang, a.month, a.out)
+    except FetchError as e:
+        sys.exit("fetch-pageviews: %s" % e)
     return 0
 
 

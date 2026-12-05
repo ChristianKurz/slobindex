@@ -226,6 +226,101 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # A ~12 MB corpus built from the most-viewed articles of one real volume. Two uses:
+  # it is uploaded for local inspection, and the suite in tests/test_realcorpus.py runs
+  # against it here, so every build exercises the whole path (segments, dictionary, FTS,
+  # link graph, viewer) on data nobody hand-picked.
+  #
+  # --jobs 1 is deliberate: --limit is per worker, and only a single worker keeps the
+  # selection deterministic and the first refs *exactly* the most-viewed ones.
+  smoke:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build --extra viewer --extra dev
+
+      - name: Pick the smallest volume
+        id: vol
+        env:
+          LANG_CODE: ${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          DUMP: ${{ inputs.dump || '20261101' }}
+        run: |
+          set -euo pipefail
+          vol=$(uv run python - <<'PY'
+          import os, sys
+          from slobindex.build.fetch_slobs import dir_url, list_files, remote_size
+          lang, dump = os.environ["LANG_CODE"], os.environ["DUMP"]
+          base = dir_url(lang, dump)
+          files = [f for f in list_files(base) if f.endswith(".slob")]
+          if not files:
+              sys.exit("no volumes at " + base)
+          best = min(files, key=lambda f: remote_size(base + f)[0])
+          print(best.rsplit("-vol-", 1)[-1].split(".")[0])
+          PY
+          )
+          echo "volume=${vol} (smallest, so the smoke build is cheap)"
+          echo "vol=$vol" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch that volume
+        env:
+          LANG_CODE: ${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          DUMP: ${{ inputs.dump || '20261101' }}
+          VOL: ${{ steps.vol.outputs.vol }}
+        run: |
+          set -euo pipefail
+          uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
+            --dest "$RUNNER_TEMP/slobs" --volume "$VOL"
+
+      - name: Download pageviews
+        if: ${{ inputs.popularity != 'false' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: pageviews-${{ inputs.lang || 'both' }}
+          path: ${{ runner.temp }}/pageviews
+
+      - name: Build the smoke corpus (most-viewed first)
+        env:
+          LANG_CODE: ${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          POPULARITY: ${{ inputs.popularity || 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smoke"
+          db="$RUNNER_TEMP/smoke/de.db"
+          ARGS="--db $db --lang $LANG_CODE --jobs 1 --limit 2000"
+          views="$RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv"
+          if [ "$POPULARITY" = "true" ] && [ -s "$views" ]; then
+            ARGS="$ARGS --popularity $views"
+            echo "ordering by popularity: $(wc -l < "$views") titles"
+          else
+            echo "::warning::no pageviews; the smoke corpus is in title order, not popularity order"
+          fi
+          uv run python -m slobindex.build.build_corpus $ARGS "$RUNNER_TEMP"/slobs/*.slob
+          ls -la "$db"
+
+      - name: Test the smoke corpus (real data)
+        env:
+          SLOBINDEX_SMOKE_DB: ${{ runner.temp }}/smoke/de.db
+        run: uv run pytest -m realcorpus -v
+
+      - name: Upload the smoke corpus
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-corpus-${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          path: ${{ runner.temp }}/smoke/de.db
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
   merge:
     needs: [volume]
     runs-on: ubuntu-latest
