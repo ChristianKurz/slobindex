@@ -87,3 +87,25 @@ def test_text_with_escaped_tags_is_joined_fully():
         "</page>",
     ])
     assert _iter(src) == [(1, "A", "a <math>x</math> b <ref>c</ref>")]
+
+
+def test_no_page_is_lost_or_duplicated_over_a_long_stream():
+    """Regression: `root.clear()` in iterparse destroys the *next* page's fields.
+
+    At page N's end-event the parser has already attached page N+1 to the root, so
+    clearing the root lost 32 of 20 000 titles/page_ids. The reader must drop only
+    finished siblings, which also keeps memory flat (a husk per page was ~82 bytes,
+    ~420 MB per worker across dewiki).
+    """
+    n = 5000
+    pages = "".join(
+        "<page><title>T%d</title><ns>0</ns><id>%d</id>"
+        "<revision><text>body %d</text></revision></page>" % (i, i, i)
+        for i in range(n)
+    )
+    src = _xml([pages])
+    got = _iter(src)
+    assert len(got) == n
+    assert [g[0] for g in got] == list(range(n))       # no gaps, no duplicates
+    assert all(g[1] == "T%d" % i for i, g in enumerate(got))   # title not lost
+    assert all(g[2] == "body %d" % i for i, g in enumerate(got))

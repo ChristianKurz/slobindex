@@ -7,6 +7,8 @@ name = "slobindex"
 version = "0.2.0"
 description = "Offline Wikipedia from aard2 .slob blobs: search index, link graph, markdown corpus, viewer"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [project.optional-dependencies]
