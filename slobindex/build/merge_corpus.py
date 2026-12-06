@@ -136,15 +136,25 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         )
         con.execute("DROP TABLE IF EXISTS fts_stage")
         con.commit()
+        before = os.path.getsize(out)
+        # VACUUM, because dropping fts_stage now leaves a LOT to reclaim: the staged text
+        # (first 1500 chars of markdown per article) is the largest table in a part, and
+        # without this the shipped file keeps those pages as freelist. Measured on the
+        # dewiki merge: 17.35 GB file, 2444466 free pages (10.01 GB) — 58 % of the file
+        # was dead. The old comment claimed there was "little to reclaim"; that was true
+        # before fts_stage was introduced. Peak disk is file + compacted copy
+        # (~17 + 7 GB), well inside a runner's 92 GB.
+        con.execute("VACUUM")
+        con.commit()
+        after = os.path.getsize(out)
         stats[lang] = verify_one(con, os.path.basename(out))
+        stats[lang]["vacuum_saved_mb"] = round((before - after) / 1e6, 1)
         if verbose:
             st = stats[lang]
-            print("%s: %d articles, %d docs, %d edges, %.1f MB zstd (%d parts)"
+            print("%s: %d articles, %d docs, %d edges, %.1f MB zstd (%d parts), "
+                  "vacuum reclaimed %.1f MB"
                   % (lang, st["articles"], st["docs"], st["edges"],
-                     st["zst_bytes"] / 1e6, len(files)), flush=True)
-        # No VACUUM: it rewrites the whole file through a temp copy (a second ~17 GB for
-        # de) and an INSERT OR IGNORE merge into a fresh database leaves little to
-        # reclaim. Dropping it keeps the merge inside a runner's disk.
+                     st["zst_bytes"] / 1e6, len(files), st["vacuum_saved_mb"]), flush=True)
         con.close()
     return stats
 
@@ -209,7 +219,16 @@ def split_large(out_dir: str, limit=9_000_000_000, part_bytes="1800M") -> list[s
         )
         if proc.returncode != 0:
             raise BuildError("split %s failed: %s" % (path, (proc.stderr or "").strip()))
-        made.extend(sorted(glob.glob(prefix + "*")))
+        parts = sorted(glob.glob(prefix + "*"))
+        if sum(os.path.getsize(p) for p in parts) != os.path.getsize(path):
+            raise BuildError("split %s produced %d bytes, expected %d"
+                             % (path, sum(os.path.getsize(p) for p in parts),
+                                os.path.getsize(path)))
+        # The parts ARE the file now. Keeping both made the CI artifact twice the size
+        # (34.7 GB uploaded for a 17.3 GB corpus), because the upload path globs
+        # `corpus-*.db` AND `corpus-*.db.part*`.
+        os.unlink(path)
+        made.extend(parts)
     return made
 
 

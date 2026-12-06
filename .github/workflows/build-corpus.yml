@@ -223,7 +223,9 @@ jobs:
           name: corpus-part-${{ matrix.lang }}-vol${{ matrix.vol }}-s${{ matrix.shard }}
           path: ${{ runner.temp }}/corpus-part-${{ matrix.lang }}-vol${{ matrix.vol }}-s${{ matrix.shard }}.db
           retention-days: 7
-          compression-level: 0
+          # Parts still carry fts_stage (plain text, highly compressible) next to the
+          # already-compressed segments, so deflate pays here too.
+          compression-level: 6
           if-no-files-found: error
 
   # A ~12 MB corpus built from the most-viewed articles of one real volume. Two uses:
@@ -318,7 +320,9 @@ jobs:
           name: smoke-corpus-${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
           path: ${{ runner.temp }}/smoke/de.db
           retention-days: 14
-          compression-level: 0
+          # A merged corpus is ~40 % already-compressed markdown and ~60 % uncompressed
+          # FTS/doc/edge pages; measured, deflate shrinks it by ~24 %.
+          compression-level: 6
           if-no-files-found: error
 
   merge:
@@ -353,9 +357,15 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/out"
           {
-            echo "reassemble (only for files that were split):"
-            echo "  cat corpus-de.db.part* > corpus-de.db"
-            sha256sum corpus-*.db
+            # A file over the split threshold is replaced by its parts (the merger
+            # deletes the original), so exactly one form is ever uploaded. Reassembling
+            # restores the sha256 below.
+            for f in corpus-*.db.part00; do
+              [ -e "$f" ] && echo "reassemble ${f%.part00}: cat ${f%.part00}.part* > ${f%.part00}"
+            done
+            sha256sum corpus-*.db corpus-*.db.part* 2>/dev/null || true
+            cat corpus-*.db.part* 2>/dev/null > /tmp/rejoined.db || true
+            [ -s /tmp/rejoined.db ] && sha256sum /tmp/rejoined.db || true
           } > MANIFEST.txt
           cat MANIFEST.txt
           ls -la
@@ -364,10 +374,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: corpus-${{ inputs.lang || 'both' }}
+          # Exactly one of the first two globs matches: the merger deletes a file after
+          # splitting it, so a corpus is uploaded once, not twice (that doubled the
+          # artifact to 34.7 GB for a 17.3 GB corpus).
           path: |
             ${{ runner.temp }}/out/corpus-*.db
             ${{ runner.temp }}/out/corpus-*.db.part*
             ${{ runner.temp }}/out/MANIFEST.txt
           retention-days: 14
-          compression-level: 0
+          # A merged corpus is ~40 % already-compressed markdown and ~60 % uncompressed
+          # FTS/doc/edge pages; measured, deflate shrinks it by ~24 %.
+          compression-level: 6
           if-no-files-found: error

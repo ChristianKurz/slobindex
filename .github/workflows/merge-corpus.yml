@@ -80,5 +80,7 @@ jobs:
             ${{ runner.temp }}/out/corpus-*.db.part*
             ${{ runner.temp }}/out/MANIFEST.txt
           retention-days: 14
-          compression-level: 0
+          # A merged corpus is ~40 % already-compressed markdown and ~60 % uncompressed
+          # FTS/doc/edge pages; measured, deflate shrinks it by ~24 %.
+          compression-level: 6
           if-no-files-found: error

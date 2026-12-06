@@ -169,6 +169,9 @@ CHECKS = (
     ("user_version", "PRAGMA user_version"),
     ("page_size", "PRAGMA page_size"),
     ("page_count", "PRAGMA page_count"),
+    # both live in the 100-byte header, so a prefix answers them: the difference between
+    # page_count and the file size is dead space (dropped tables, never reclaimed)
+    ("freelist", "PRAGMA freelist_count"),
     ("tables", "SELECT type,name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name"),
     ("meta", "SELECT name, substr(value,1,40) FROM meta LIMIT 10"),
     ("dict", "SELECT name, lang, length(data) FROM dict"),
@@ -221,11 +224,15 @@ def main(argv=None):
     blob_size = int(head.headers["content-length"])
     rf = RangeFile(url, blob_size)
     zf = zipfile.ZipFile(rf)
-    member = zf.infolist()[0].filename
+    # an artifact can carry several members (corpus-de also ships MANIFEST.txt); probe
+    # the database, not whatever happens to be first in the archive
+    members = zf.infolist()
+    dbs = [m for m in members if m.filename.endswith(".db")]
+    member = max(dbs or members, key=lambda m: m.file_size).filename
     dest = os.path.join(tempfile.gettempdir(), "probe-" + os.path.basename(member))
     written, total = sparse_copy(zf, member, dest, a.prefix_mb << 20)
 
-    print("artifact %s: %.1f MB zip" % (name, size / 1e6))
+    print("artifact %s: %.1f MB zip, %d member(s)" % (name, size / 1e6, len(members)))
     print("member   %s: %.1f MB (stored)" % (member, total / 1e6))
     print("prefix   %.1f MB fetched in %d range requests" % (written / 1e6, rf.calls))
     print()

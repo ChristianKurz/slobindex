@@ -118,6 +118,39 @@ delegate-and-re-run) all regressed formula loss from the 0 baseline to +36/+227.
 The math contract is already met; template rendering is cosmetic. Revisiting it requires
 `mwparserfromhell`, which the project has chosen not to add.
 
+### Artifact size: where 34.7 GB came from (measured on run #30)
+
+`PRAGMA freelist_count` and `PRAGMA page_count` live in the SQLite header, so the probe
+reads them from a 1 MB prefix. The merged file was 17.35 GB of which **10.01 GB was
+freelist** (2 444 466 pages) — dead space left by dropping `fts_stage` without VACUUM.
+And the artifact was **34.7 GB** because the upload globs both `corpus-*.db` *and*
+`corpus-*.db.part*`, and the merger kept the original after splitting it.
+
+| | size |
+|---|---|
+| artifact as uploaded (run #30) | 34.70 GB |
+| after uploading one form only | 17.35 GB |
+| after VACUUM (measured live data) | 7.34 GB |
+| after artifact deflate (measured −24 %) | ~5.6 GB |
+
+1 135 600 articles → 6 459 bytes/article live. For comparison the source slobs are 9.7 GB,
+so a compacted corpus is *smaller than the input*.
+
+Per-table breakdown, measured with `dbstat` on a 17 400-article real build:
+
+| table | share of a part |
+|---|---|
+| `md_seg` (solid zstd markdown) | 41 % |
+| `fts_stage` (staged text, dropped at merge) | 35 % |
+| `fts_data` (FTS5 btree) | 15 % |
+| docs/articles/refs/edges/indexes | ~9 % |
+
+**Next structural win, not done:** `fts_stage` is 35 % of every part and 10 GB of merge
+disk. It exists only so the merger can build the FTS with final rowids. The merger could
+instead derive the FTS from `md_seg` (decompress each segment once, index its first 1500
+chars), which removes the table from the parts entirely and makes the trailing VACUUM
+unnecessary. Cost: one extra decompression pass over the corpus at merge time.
+
 ### Solid segments: compressor settings measured (decided)
 
 Run on 30.4 MB of real markdown (643 dewiki articles converted through `wikitext`),
