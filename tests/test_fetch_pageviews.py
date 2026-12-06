@@ -114,3 +114,39 @@ def test_the_line_loop_is_linear_not_quadratic(tmp_path, monkeypatch):
     start = time.time()
     fp.fetch("de", "2026-11", str(tmp_path / "views.tsv"))
     assert time.time() - start < 60, "line loop regressed to quadratic behaviour"
+
+
+def test_stdin_mode_parses_the_same_rows(tmp_path, monkeypatch):
+    """`--stdin` lets pbzip2 do the decompression; the filtering must be unchanged.
+
+    Decompression is the entire cost of this stage (56 MB/s single core, so 13.6 min for
+    the 3.86 GB file), and the bz2 stream has ~1 MB blocks, so spreading it over cores is
+    the only real speedup available.
+    """
+    import bz2
+    import io
+
+    rows = (b"de.wikipedia Berlin 1 desktop 100 A1\n"
+            b"aa.wikibooks Other null desktop 5 A1\n"
+            b"de.wikipedia Berlin 1 mobile-web 50 A1\n")
+    decompressed = io.BytesIO(rows)                       # as pbzip2 would emit it
+
+    def boom(*a, **k):
+        raise AssertionError("the URL must not be opened in --stdin mode")
+
+    monkeypatch.setattr(fp.urllib.request, "urlopen", boom)
+    out = tmp_path / "views.tsv"
+    n = fp.fetch("de", "2026-11", str(out), stream=decompressed)
+    assert n == 1
+    assert out.read_text().strip() == "Berlin\t150"       # both access methods summed
+    # and the bz2 path still works on the same bytes
+    out2 = tmp_path / "views2.tsv"
+    monkeypatch.setattr(fp.urllib.request, "urlopen",
+                        lambda *a, **k: io.BytesIO(bz2.compress(rows)))
+    assert fp.fetch("de", "2026-11", str(out2)) == 1
+    assert out2.read_text() == out.read_text()
+
+
+def test_month_url_is_built_in_one_place():
+    assert fp.month_url("2026-11").endswith(
+        "/monthly/2026/2026-11/pageviews-202611-user.bz2")

@@ -115,3 +115,24 @@ def test_the_two_corpus_files_are_published_as_separate_artifacts():
     # neither re-deflates already-compressed data
     for s in uploads:
         assert s["with"]["compression-level"] == 0, s["with"]["name"]
+
+
+def test_pageviews_are_decompressed_in_parallel_and_filtered_once():
+    """Decompression is the entire cost of the pageviews stage, and it parallelises.
+
+    Measured: 56 MB/s on one core for the 3.86 GB file (13.6 min), ~1 MB blocks, and the
+    row filter runs at 1.2 M rows/s. So the win is pbzip2 over the cores and ONE pass
+    filtering every language, not one process per language.
+    """
+    import os
+
+    path = [p for p in WORKFLOWS if os.path.basename(p) == "build-corpus.yml"][0]
+    doc = _load(path)
+    steps = {s.get("name"): s for s in doc["jobs"]["plan"]["steps"]}
+    assert "Install pbzip2" in steps, "without it the stage runs on one core"
+    run = steps["Fetch pageviews"]["run"]
+    assert "pbzip2 -dc" in run              # parallel decompression
+    assert "-p \"$(nproc)\"" in run         # ... on every core
+    assert "--stdin" in run                 # our filter reads decompressed bytes
+    assert "--langs \"$langs\"" in run      # one pass for all languages
+    assert "--print-url" in run             # the URL is built in one place

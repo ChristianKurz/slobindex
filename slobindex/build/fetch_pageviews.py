@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import bz2
+import os
 import sys
 import time
 import urllib.request
@@ -67,93 +68,131 @@ def parse_row(line):
     return None
 
 
-def fetch(lang, month, out_path):
-    wiki = "%s.wikipedia" % lang
-    match = "%s.wikipedia" % lang
-    # path is /monthly/<year>/<year-month>/pageviews-<yyyymm>-user.bz2
+def month_url(month):
+    """The all-wikis monthly file. path is /monthly/<year>/<year-month>/pageviews-<yyyymm>-user.bz2"""
     year = month.split("-")[0]
-    url = "%s/%s/%s/pageviews-%s-user.bz2" % (BASE, year, month, month.replace("-", ""))
-    print("url=%s" % url, flush=True)
-    print("streaming %s filtering %s -> %s" % (url, wiki, out_path), flush=True)
+    return "%s/%s/%s/pageviews-%s-user.bz2" % (BASE, year, month, month.replace("-", ""))
 
-    totals = {}
-    t0 = time.time()
+
+def fetch(lang, month, out_path, stream=None):
+    """Sum one wiki's pageviews for the month (thin wrapper over `fetch_many`)."""
+    return fetch_many([lang], month, {lang: out_path}, stream=stream)[lang]
+
+
+def fetch_many(langs, month, out_paths, stream=None):
+    """Sum several wikis in ONE pass. Returns {lang: titles written}.
+
+    One pass matters: the file is 3.86 GB and every wiki shares it, so filtering `de` and
+    `en` separately decompressed it twice.
+
+    `stream` is an already-decompressed byte stream (`--stdin`). Passing one lets the
+    caller decompress in parallel: the file is a single bz2 stream with ~1 MB blocks, so
+    pbzip2/lbzip2 spread it over cores. Decompression is the whole cost — measured
+    56 MB/s on one core, i.e. 13.6 min for 3.86 GB, which was the entire stage.
+    """
+    wanted = {"%s.wikipedia" % lg: lg for lg in langs}
+    prefixes = [w.encode() + b" " for w in wanted]
+    url = month_url(month)
+    print("url=%s" % url, flush=True)
+    print("streaming %s, keeping %s (%.0fs so far 0)"
+          % (url, ", ".join(sorted(wanted)), 0), flush=True)
+
+    totals = {lg: {} for lg in langs}
+    kept = dict.fromkeys(langs, 0)
     n = 0
-    keep = 0
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    resp = urllib.request.urlopen(req, timeout=120)
-    decomp = bz2.BZ2Decompressor()
-    prefix = (wiki + " ").encode()
+    t0 = time.time()
+    own_stream = stream is None
+    decomp = None
+    if own_stream:
+        resp = urllib.request.urlopen(
+            urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120)
+        decomp = bz2.BZ2Decompressor()
     buf = b""
     last_report = t0
     try:
         while True:
-            chunk = resp.read(1 << 20)
+            chunk = resp.read(1 << 20) if own_stream else (stream.read(1 << 20) or b"")
             if not chunk:
                 break
-            buf += decomp.decompress(chunk)
+            buf += (decomp.decompress(chunk) if own_stream else chunk)
             if b"\n" not in buf:
                 continue
-            # Split the whole chunk ONCE. The previous loop did
-            # `line, buf = buf.split(b"\n", 1)` per line, which copies the remaining
-            # buffer for every row: measured 11.2 MB of rows took 339 s that way and
-            # 0.14 s this way (2400x), i.e. the real 3.9 GB file never finished and the
-            # job uploaded an empty pageviews artifact.
+            # Split the chunk ONCE. Splitting per line copies the remaining buffer for
+            # every row: 11.2 MB of rows took 339 s that way and 0.14 s this way.
             parts = buf.split(b"\n")
             buf = parts.pop()            # last piece may be incomplete
             n += len(parts)
             for line in parts:
-                # Cheap byte test first: only ~1 row in 1000 belongs to this wiki, and
-                # decoding is the second-most expensive thing here.
-                if not line.startswith(prefix):
+                # cheap byte test first: only ~1 row in 1000 belongs to a wanted wiki
+                if not line.startswith(tuple(prefixes)):
                     continue
                 row = parse_row(line.decode("utf-8", "replace"))
-                if row is None or row[0] != match:
+                if row is None or row[0] not in wanted:
                     continue
                 _wiki, title, total = row
                 if total <= 0:
                     continue
-                totals[title] = totals.get(title, 0) + total
-                keep += 1
+                lg = wanted[row[0]]
+                totals[lg][title] = totals[lg].get(title, 0) + total
+                kept[lg] += 1
             if time.time() - last_report > 30:
                 last_report = time.time()
                 es = time.time() - t0
-                print("  %d rows, %d kept (%.0fs, %.1f M rows/s)"
-                      % (n, keep, es, n / es / 1e6), flush=True)
+                print("  %d rows, kept %s (%.0fs, %.1f M rows/s)"
+                      % (n, dict(kept), es, n / es / 1e6), flush=True)
     finally:
-        resp.close()
+        if own_stream:
+            resp.close()
 
-    # A truncated download leaves a usable-looking stream that simply ends early. bz2
-    # knows: `.eof` is only set once the end-of-stream marker was seen.
-    if not decomp.eof:
+    # A truncated download looks like a shorter file. bz2 knows: `.eof` is only set once
+    # the end-of-stream marker was seen.
+    if own_stream and not decomp.eof:
         raise FetchError("%s: stream ended before the bz2 end marker (truncated?)" % url)
 
-    # A silent empty result is a format change, not an empty wiki: this is how the
-    # space-separated layout went unnoticed (the artifact was a 0-byte file and every
-    # build ran without popularity ordering). Fail instead of writing nothing.
-    if not totals:
-        raise FetchError(
-            "%s: no rows for %s in %d lines — the dump format changed?"
-            % (url, wiki, n)
-        )
-
-    # most-viewed first
-    ranked = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
-    with open(out_path, "w", encoding="utf-8") as f:
-        for title, total in ranked:
-            f.write("%s\t%d\n" % (title, total))
-    print("wrote %s: %d titles (%.0fs)" % (out_path, len(ranked), time.time() - t0), flush=True)
-    return len(ranked)
+    out = {}
+    for lg in langs:
+        if not totals[lg]:
+            # A silent empty result is a format change, not an empty wiki: this is how the
+            # space-separated layout went unnoticed and every build ran unordered.
+            raise FetchError("%s: no rows for %s in %d lines — the dump format changed?"
+                             % (url, "%s.wikipedia" % lg, n))
+    for lg in langs:
+        ranked = sorted(totals[lg].items(), key=lambda kv: kv[1], reverse=True)
+        path = out_paths[lg]
+        with open(path, "w", encoding="utf-8") as f:
+            for title, total in ranked:
+                f.write("%s\t%d\n" % (title, total))
+        print("wrote %s: %d titles (%.0fs)" % (path, len(ranked), time.time() - t0),
+              flush=True)
+        out[lg] = len(ranked)
+    return out
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="slobindex-fetch-pageviews")
     ap.add_argument("--lang", default="de")
+    ap.add_argument("--langs", default=None,
+                    help="comma-separated; filters every listed wiki in ONE pass")
+    ap.add_argument("--out-dir", default=None, help="with --langs: writes <dir>/views-<lg>.tsv")
     ap.add_argument("--month", required=True, help="YYYY-MM")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--stdin", action="store_true",
+                    help="read already-decompressed rows from stdin (lets pbzip2 do the work)")
+    ap.add_argument("--print-url", action="store_true", help="print the file URL and exit")
     a = ap.parse_args(argv)
+    if a.print_url:
+        print(month_url(a.month))
+        return 0
+    langs = [x.strip() for x in (a.langs or a.lang).split(",") if x.strip()]
+    if a.out_dir:
+        out_paths = {lg: os.path.join(a.out_dir, "views-%s.tsv" % lg) for lg in langs}
+    elif a.out and len(langs) == 1:
+        out_paths = {langs[0]: a.out}
+    else:
+        ap.error("--out (one language) or --out-dir (any) is required")
     try:
-        fetch(a.lang, a.month, a.out)
+        fetch_many(langs, a.month, out_paths,
+                   stream=sys.stdin.buffer if a.stdin else None)
     except FetchError as e:
         sys.exit("fetch-pageviews: %s" % e)
     return 0
