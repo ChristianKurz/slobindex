@@ -52,24 +52,29 @@ jobs:
         uses: actions/cache@v6
         with:
           path: jxl-sample
-          key: jxl-sample-${{ hashFiles('tests/data/jxl-sample.json') }}
+          key: jxl-sample-v2-${{ hashFiles('tests/data/jxl-sample.json') }}
 
       - name: Measure
         run: |
           set -euo pipefail
           uv run --with pillow --with numpy --with ssimulacra2 python - <<'PY'
-          import hashlib, io, json, os, subprocess, tempfile, time, urllib.error, urllib.request
+          import hashlib, io, json, os, re, subprocess, tempfile, time, urllib.error, urllib.request
           from PIL import Image
           from ssimulacra2 import compute_ssimulacra2
 
-          DISPLAY = 330
-          QS      = (30, 50, 70, 85)      # JPEG quality sweep at 330 px: what quality costs in bytes
-          JXLS    = ("2", "4", "6")       # JXL distances
-          UA      = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
-          urls    = json.load(open("tests/data/jxl-sample.json"))
-          work    = tempfile.mkdtemp()
-
+          DISPLAY   = 330                      # what a phone renders
+          WIDTHS    = (330, 640, 1024)         # candidate sources, all judged at DISPLAY
+          REF_WIDTH = 1600                     # ground truth: the largest source we can get
+          DISTS     = ("2", "4", "6")          # JXL distances
+          JQ        = (30, 60)                 # JPEG qualities, for the no-new-format comparison
+          UA        = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
+          urls      = json.load(open("tests/data/jxl-sample.json"))
+          work      = tempfile.mkdtemp()
           os.makedirs("jxl-sample", exist_ok=True)
+
+          def at_width(u, w):
+              """Same thumb at another width: the ladder is in the URL path."""
+              return re.sub(r"/\d+px-", "/%dpx-" % w, u)
 
           def fetch(u):
               dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
@@ -83,141 +88,150 @@ jobs:
                       return d
                   except urllib.error.HTTPError as e:
                       if e.code not in (429, 500, 502, 503, 504):
-                          print("  dead sample (%d)" % e.code)
                           return None
                       time.sleep(2 ** attempt)
                   except Exception:
                       time.sleep(1)
               return None
 
-          def score(ref_png, png):
-              return float(compute_ssimulacra2(ref_png, png))
+          def load(u):
+              d = fetch(u)
+              if d is None:
+                  return None
+              try:
+                  return Image.open(io.BytesIO(d)).convert("RGB")
+              except Exception:
+                  return None
+
+          def score(refp, png):
+              return float(compute_ssimulacra2(refp, png))
+
+          def as_display(im, size):
+              return im if im.size == size else im.resize(size, Image.LANCZOS)
 
           def jxl(src, dist, tag, size):
-              """cjxl on a local file, decode, resample to `size`, return bytes+png."""
               jp = os.path.join(work, tag + ".jxl")
-              subprocess.run(["cjxl", "-d", dist, "-e", "7", src, jp], capture_output=True, timeout=180)
+              subprocess.run(["cjxl", "-d", dist, "-e", "4", src, jp], capture_output=True, timeout=240)
               if not os.path.exists(jp):
                   return None
-              raw, small = jp + ".png", os.path.join(work, tag + "_330.png")
-              if subprocess.run(["djxl", jp, raw], capture_output=True, timeout=120).returncode != 0:
+              raw, small = jp + ".png", os.path.join(work, tag + "_d.png")
+              if subprocess.run(["djxl", jp, raw], capture_output=True, timeout=180).returncode != 0:
                   return None
-              im = Image.open(raw)
-              mode = im.mode                       # a 16-bit decode silently poisons the score
-              im = im.convert("RGB")
-              if im.size != size:
-                  im = im.resize(size, Image.LANCZOS)
-              im.save(small, "PNG")
+              dec = Image.open(raw)
+              mode = dec.mode
+              as_display(dec.convert("RGB"), size).save(small, "PNG")
               return {"bytes": os.path.getsize(jp), "png": small, "mode": mode}
 
-          def jpeg(im, q, tag):
-              buf = io.BytesIO()
-              im.save(buf, "JPEG", quality=q, optimize=True, progressive=True)
+          def jpeg(src, q, tag, size):
+              im = Image.open(src).convert("RGB") if isinstance(src, str) else src
               p = os.path.join(work, tag + ".jpg")
+              small = os.path.join(work, tag + "_d.png")
+              buf = io.BytesIO()
+              # encode at source resolution, then let the phone's downscale do the work
+              im.save(buf, "JPEG", quality=q, optimize=True, progressive=True)
               open(p, "wb").write(buf.getvalue())
-              return {"bytes": len(buf.getvalue()), "png": p}
+              as_display(Image.open(io.BytesIO(buf.getvalue())).convert("RGB"), size).save(small, "PNG")
+              return {"bytes": len(buf.getvalue()), "png": small}
 
           rows, skipped = [], 0
           for n, u in enumerate(urls, 1):
-              src = fetch(u)
-              if src is None:
+              big = load(at_width(u, REF_WIDTH))          # ground truth first
+              if big is None:
                   skipped += 1
                   continue
-              try:
-                  im0 = Image.open(io.BytesIO(src))
-                  src_mode, src_size = im0.mode, im0.size
-                  im = im0.convert("RGB")
-              except Exception:
-                  skipped += 1
-                  continue
-              ref = im.resize((DISPLAY, max(1, round(DISPLAY * im.height / im.width))), Image.LANCZOS)
+              ref = as_display(big, (DISPLAY, max(1, round(DISPLAY * big.height / big.width))))
               refp = os.path.join(work, "i%d_ref.png" % n)
               ref.save(refp, "PNG")
-              srcp = os.path.join(work, "i%d.src2" % n)
-              im.save(srcp, "PNG")                     # the 500 px source, losslessly re-wrapped
 
-              row = {"src_mode": src_mode, "src_size": src_size, "jpeg330": {}, "jxl330": {},
-                     "jpeg500": None, "jxl500": {}}
-              for q in QS:
-                  g = jpeg(ref, q, "i%d_j%d" % (n, q))
-                  row["jpeg330"][str(q)] = {"bytes": g["bytes"], "score": score(refp, g["png"])}
-
-              # 500 px JPEG q30, then the downscale the phone would do: the srcset trick,
-              # no new format, so it prices the resolution gain on its own
-              big = jpeg(im, 30, "i%d_j500" % n)
-              bp = os.path.join(work, "i%d_j500_330.png" % n)
-              bd = Image.open(big["png"]).convert("RGB")
-              if bd.size != ref.size:
-                  bd = bd.resize(ref.size, Image.LANCZOS)
-              bd.save(bp, "PNG")
-              row["jpeg500"] = {"bytes": big["bytes"], "score": score(refp, bp)}
-
-              for d in JXLS:
-                  b = jxl(refp, d, "i%d_b%s" % (n, d), ref.size)
-                  if b:
-                      row["jxl330"][d] = {"bytes": b["bytes"], "score": score(refp, b["png"]), "mode": b["mode"]}
-                  c = jxl(srcp, d, "i%d_c%s" % (n, d), ref.size)
-                  if c:
-                      row["jxl500"][d] = {"bytes": c["bytes"], "score": score(refp, c["png"]), "mode": c["mode"]}
+              row = {"src": big.size, "wide": {}}
+              for w in WIDTHS:
+                  im = load(at_width(u, w))
+                  # Wikimedia refuses to upscale: a thumb narrower than asked is a real result
+                  if im is None or im.width < w * 0.9:
+                      row["wide"][str(w)] = None
+                      continue
+                  srcp = os.path.join(work, "i%d_w%d.png" % (n, w))
+                  im.save(srcp, "PNG")
+                  cell = {"size": im.size, "jxl": {}, "jpeg": {}}
+                  for d in DISTS:
+                      r = jxl(srcp, d, "i%d_w%d_d%s" % (n, w, d), ref.size)
+                      if r:
+                          cell["jxl"][d] = {"bytes": r["bytes"], "score": score(refp, r["png"]), "mode": r["mode"]}
+                  for q in JQ:
+                      r = jpeg(srcp, q, "i%d_w%d_q%d" % (n, w, q), ref.size)
+                      cell["jpeg"][str(q)] = {"bytes": r["bytes"], "score": score(refp, r["png"])}
+                  row["wide"][str(w)] = cell
               rows.append(row)
-              print("  %2d/%d %-5s A %4.1fKB %4.1f | q85 %s | jpg500 %s | jxl500 -d6 %s"
-                    % (n, len(urls), src_mode,
-                       row["jpeg330"]["30"]["bytes"] / 1024, row["jpeg330"]["30"]["score"],
-                       "%4.1fKB %4.1f" % (row["jpeg330"]["85"]["bytes"] / 1024, row["jpeg330"]["85"]["score"]),
-                       "%4.1fKB %4.1f" % (row["jpeg500"]["bytes"] / 1024, row["jpeg500"]["score"]),
-                       ("%4.1fKB %4.1f" % (row["jxl500"]["6"]["bytes"] / 1024, row["jxl500"]["6"]["score"]))
-                       if "6" in row["jxl500"] else "     -"))
+              best = {w: (row["wide"][w]["jxl"].get("6", {}).get("score")) for w in row["wide"] if row["wide"][w]}
+              print("  %2d/%d ref %dx%d  jxl-d6 at 330/640/1024: %s"
+                    % (n, len(urls), big.width, big.height,
+                       " ".join("%.1f" % best[w] if best[w] is not None else "  -" for w in (330, 640, 1024))))
 
           def mean(xs):
               xs = [x for x in xs if x is not None]
               return sum(xs) / len(xs) if xs else float("nan")
 
-          def agg(key, d):
-              g = [r[key].get(d) for r in rows if d in r[key]]
-              return mean(x["bytes"] for x in g), mean(x["score"] for x in g), len(g)
+          def pts(kind, w, d):
+              out = []
+              for r in rows:
+                  cell = r["wide"].get(str(w))
+                  if cell and d in cell[kind]:
+                      out.append(cell[kind][d])
+              return out
 
-          a_b, a_s, _ = agg("jpeg330", "30")
-          print("\n=== %d images, %d skipped, scored at %d px (SSIMULACRA2; >=90 reads as "
-                "visually indistinguishable, 50 as clearly damaged) ===" % (len(rows), skipped, DISPLAY))
-          print("modes: %s" % {m: sum(1 for r in rows if r["src_mode"] == m) for m in {r["src_mode"] for r in rows}})
-          print("\n  plan                          bytes    score   vs plan")
-          print("  JPEG 330 q30               %6.1f KB  %5.1f" % (a_b / 1024, a_s))
-          for q in QS[1:]:
-              b, s2, _ = agg("jpeg330", str(q))
-              print("  JPEG 330 q%-3d              %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
-                    % (q, b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
-          b, s2, _ = agg("jpeg500", "")
-          print("  JPEG 500 q30 -> 330        %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
-                % (b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
-          for label, key in (("JXL 330", "jxl330"), ("JXL 500 -> 330", "jxl500")):
-              for d in JXLS:
-                  b, s2, k = agg(key, d)
-                  if k:
-                      print("  %-18s -d%s      %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
-                            % (label, d, b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
-          # the two questions that decide the store: bytes at A's quality, quality at A's bytes
-          print("\n  bytes to reach the plan's score of %.1f:" % a_s)
-          for label, key, ds in (("JPEG 330", "jpeg330", [str(q) for q in QS]),
-                                 ("JXL 330", "jxl330", list(JXLS)),
-                                 ("JXL 500->330", "jxl500", list(JXLS))):
-              pts = [(agg(key, d)[1], agg(key, d)[0]) for d in ds if agg(key, d)[2]]
-              pts = sorted(p for p in pts if p[0] == p[0])
-              if len(pts) < 2:
-                  continue
-              for (s1, b1), (s2, b2) in zip(pts, pts[1:]):
-                  if s1 <= a_s <= s2:
-                      t = (a_s - s1) / (s2 - s1)
-                      print("    %-13s %6.1f KB (%.2fx plan)" % (label, (b1 + t * (b2 - b1)) / 1024,
-                                                                  (b1 + t * (b2 - b1)) / a_b))
-                      break
-          print("\n  best score at the plan's %0.1f KB:" % (a_b / 1024))
-          cands = [("JPEG 330 q30", agg("jpeg330", "30"))]
-          cands += [("JPEG 500 q30->330", agg("jpeg500", ""))]
-          cands += [("JXL 330 -d%s" % d, agg("jxl330", d)) for d in JXLS]
-          cands += [("JXL 500 -d%s" % d, agg("jxl500", d)) for d in JXLS]
-          near = sorted((abs(b - a_b), lbl, b, s2) for lbl, (b, s2, k) in cands if k)[:6]
-          for _, lbl, b, s2 in near:
-              print("    %-18s %6.1f KB  score %5.1f" % (lbl, b / 1024, s2))
+          def interp(series, target):
+              """bytes at which this series reaches `target` score, by linear interpolation."""
+              s = sorted((x["score"], x["bytes"]) for x in series if x["score"] == x["score"])
+              for (s1, b1), (s2, b2) in zip(s, s[1:]):
+                  if s1 <= target <= s2 and s2 > s1:
+                      return b1 + (target - s1) / (s2 - s1) * (b2 - b1)
+              return None
+
+          plan = mean(x["bytes"] for x in pts("jpeg", 330, "30"))
+          plan_score = mean(x["score"] for x in pts("jpeg", 330, "30"))
+          print("\n=== %d images, %d skipped, all scored at %d px against a %dpx reference ==="
+                % (len(rows), skipped, DISPLAY, REF_WIDTH))
+          print("baseline, the current plan: JPEG 330px q30 = %.1f KB, score %.1f\n"
+                % (plan / 1024, plan_score))
+          print("  source  codec  bytes    score   vs plan")
+          for w in WIDTHS:
+              for q in JQ:
+                  g = pts("jpeg", w, str(q))
+                  if g:
+                      b, s2 = mean(x["bytes"] for x in g), mean(x["score"] for x in g)
+                      print("  %4dpx  JPEG q%-2d %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
+                            % (w, q, b / 1024, s2, 100 * (b / plan - 1), s2 - plan_score))
+              for d in DISTS:
+                  g = pts("jxl", w, d)
+                  if g:
+                      b, s2 = mean(x["bytes"] for x in g), mean(x["score"] for x in g)
+                      print("  %4dpx  JXL  -d%s  %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
+                            % (w, d, b / 1024, s2, 100 * (b / plan - 1), s2 - plan_score))
+          print("\n  bytes needed to match the plan's score of %.1f:" % plan_score)
+          for w in WIDTHS:
+              for kind, ds, name in (("jpeg", [str(q) for q in JQ], "JPEG"),
+                                     ("jxl", list(DISTS), "JXL")):
+                  series = [x for d in ds for x in pts(kind, w, d)]
+                  b = interp(series, plan_score)
+                  if b:
+                      print("    %4dpx %-4s %6.1f KB  (%.2fx plan)" % (w, name, b / 1024, b / plan))
+          # the question the idea actually asks: at one byte budget, does a wider source win?
+          for budget in (plan, plan * 1.5, plan * 2):
+              print("\n  at %.0f KB (%.1fx plan), best achievable:" % (budget / 1024, budget / plan))
+              cands = []
+              for w in WIDTHS:
+                  for kind, ds, name in (("jpeg", [str(q) for q in JQ], "JPEG"),
+                                         ("jxl", list(DISTS), "JXL")):
+                      for d in ds:
+                          g = pts(kind, w, d)
+                          if not g or not mean(x["score"] for x in g) == mean(x["score"] for x in g):
+                              continue
+                          b = mean(x["bytes"] for x in g)
+                          s2 = mean(x["score"] for x in g)
+                          cands.append((abs(b - budget) / budget, "%-4s %4dpx %-4s -%s"
+                                        % (name, w, "", d).replace("  -", "-"), b, s2))
+              for ratio, lbl, b, s2 in sorted(cands)[:4]:
+                  print("    %-24s %6.1f KB  score %5.1f" % (lbl, b / 1024, s2))
           json.dump({"rows": rows, "skipped": skipped}, open("jxl-truncation.json", "w"), indent=1)
           PY
           ls -la jxl-truncation.json
