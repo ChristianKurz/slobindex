@@ -286,6 +286,51 @@ design, so it is worth stating plainly:
   Today's 1500 was chosen as "the lead, terms beyond it add nothing" — not measured. Cutting
   to 800 removes ~2.6 GB (31 % of the file) and would need a recall check before adoption.
 
+### Does popularity ordering still earn its keep? No — keep the data, drop the claim
+
+Nothing reads `articles.pop` at query time (checked: the only references are the schema and
+the builder). Reading an article costs the same wherever it sits, and SQLite's 2 MB page
+cache is LRU, so physical order does not change how many pages a query touches. The reason
+the merge reorders — "a user who downloads only the first few chunks keeps ~90 % of query
+locality" — died with the chunks.
+
+What is left is determinism (a `key` tie-break gives that anyway) and an option value: the
+`pop` column makes a "lite" corpus (top N articles) or popularity tiering trivial later.
+So: **keep the column, stop describing the reorder as a query optimisation**, and treat
+dropping the reorder as an available simplification — it rewrites `articles` and rebuilds
+its indexes for no measured gain, and it is the step whose rowid shift caused the FTS bug.
+
+### The en case (measured counts, projected sizes)
+
+`siteinfo` says de has 3,169,855 articles and en 7,274,085 — 2.29x. Our corpus keeps
+redirects, so de's 5,147,202 entries are 1.62 per wiki article; en projects to ~11.8 M
+entries. The slob mirror: **de 3 volumes / 9.7 GB, en 7 volumes / 27.1 GB.**
+
+| | de (measured) | en (projected) |
+|---|---|---|
+| corpus entries | 5.15 M | ~11.8 M |
+| on disk | 8.4 GB | ~19–21 GB |
+| text file | 1.6 GB | 3.6–5 GB |
+| index file (81 %) | 6.9 GB | ~15.8 GB |
+| index as `.db.zst` | 1.5 GB | ~3.4 GB |
+| **first download** | **3.1 GB** | **~8 GB** |
+| **monthly update (text only)** | **1.6 GB** | **~4 GB** |
+
+The FTS lever matters more here than for de: at 800 indexed chars instead of 1500, en goes
+from ~21 GB to ~14 GB on disk and its download from ~8 GB to ~7 GB — 6 GB of installed
+size for a truncation change.
+
+**Blocker the en numbers expose: the merge runs out of disk.** Parts for de were 21.1 GB
+for an 8.44 GB corpus (2.5x) because each part carries `fts_stage` as plain text — 35 % of
+a part, measured. en would produce ~52 GB of parts, plus a ~21 GB output, plus a ~21 GB
+VACUUM temp: ~94 GB against the runner's 92 GB free.
+
+So **dropping `fts_stage` from the parts is required for en, not an optimisation**: the
+merger rebuilds the FTS from `md_seg` (decompress each segment once, index its first 1500
+chars) instead of receiving staged text. That removes ~35 % of every part, removes the
+10 GB of dead pages that made VACUUM necessary in the first place, and keeps the merge
+inside the disk budget.
+
 ### Do not compress twice
 
 `md_seg` is already zstd, so the artifact's deflate achieves ~1.0x on 19 % of the file and
