@@ -58,7 +58,7 @@ def test_every_width_the_tool_requests_is_one_the_host_serves(measure):
         "measure_images asks for %s, host serves %s"
         % (sorted(set(measure.WIDTHS) - set(THUMB_LADDER)), list(THUMB_LADDER)))
     assert measure.REF_WIDTH in THUMB_LADDER
-    assert measure.REF_WIDTH == max(THUMB_LADDER)
+    assert max(THUMB_LADDER) == measure.REF_WIDTH
 
 
 # --- score interpolation -------------------------------------------------------------
@@ -99,9 +99,8 @@ def test_box_filter_preserves_a_constant(prefix):
 
 
 def test_ssim_is_one_for_identical_and_falls_with_noise(prefix):
-    from PIL import Image
-
     import numpy as np
+    from PIL import Image
 
     base = (np.indices((120, 160)).sum(axis=0) % 255).astype("uint8")
     im = Image.fromarray(np.dstack([base] * 3))
@@ -118,9 +117,8 @@ def test_ssim_is_one_for_identical_and_falls_with_noise(prefix):
 
 
 def test_psnr_is_infinite_for_identical_images(prefix):
-    from PIL import Image
-
     import numpy as np
+    from PIL import Image
 
     im = Image.fromarray(np.zeros((32, 32, 3), dtype="uint8"))
     assert prefix.psnr(im, im) == float("inf")
