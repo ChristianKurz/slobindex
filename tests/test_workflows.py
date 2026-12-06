@@ -136,3 +136,35 @@ def test_pageviews_are_decompressed_in_parallel_and_filtered_once():
     assert "--stdin" in run                 # our filter reads decompressed bytes
     assert "--langs \"$langs\"" in run      # one pass for all languages
     assert "--print-url" in run             # the URL is built in one place
+
+
+def _step(job, prefix):
+    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
+    for s in doc["jobs"][job]["steps"]:
+        if (s.get("name") or "").startswith(prefix):
+            return s.get("run", "")
+    raise AssertionError("no step %r in job %r" % (prefix, job))
+
+
+def test_the_volume_build_only_builds_its_own_shard():
+    """The smoke script once got pasted here, so every shard wrote the same smoke part.
+
+    It also overrode `--db`, so 36 minutes of work per shard went to a file nobody would
+    upload, and the job failed in a merge it had no business running.
+    """
+    run = _step("volume", "Build volume shard")
+    assert "merge_corpus" not in run, "the volume job must not merge; the merge job does"
+    assert "smoke" not in run, "the smoke corpus belongs to the smoke job"
+    # it must build into its own per-shard path
+    assert "--db $db" in run
+    assert "corpus-part-$LANG_CODE-vol${VOL}-s$SHARD.db" in run
+    assert "--shard ${SHARD}/${SHARDS}" in run
+
+
+def test_the_smoke_build_merges_its_single_part():
+    """A part is not a queryable corpus: the index is built in the merge, and the
+    markdown is split into its own file, so the smoke job must merge before testing."""
+    run = _step("smoke", "Build the smoke corpus")
+    assert "merge_corpus" in run
+    assert "--limit 500" in run
+    assert "--jobs 1" in run, "--limit is per worker; one worker keeps the selection exact"

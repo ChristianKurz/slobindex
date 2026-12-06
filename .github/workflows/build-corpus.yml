@@ -289,14 +289,8 @@ jobs:
           echo "nproc=$(nproc)"
           echo "shard ${SHARD}/${SHARDS} of ${LANG_CODE} vol ${VOL}"
           echo "running: $ARGS"
-          mkdir -p "$RUNNER_TEMP/smoke/parts"
-          ARGS="$ARGS --db $RUNNER_TEMP/smoke/parts/corpus-part-$LANG_CODE-vol03-s1.db"
           uv run python -m slobindex.build.build_corpus $ARGS "$RUNNER_TEMP"/slobs/*.slob
-          # A part is not a corpus: the index is built in the merge, and the markdown is
-          # split into its own file, so merge the single part before testing anything.
-          uv run python -m slobindex.build.merge_corpus \
-            --parts "$RUNNER_TEMP/smoke/parts" --out "$RUNNER_TEMP/smoke"
-          ls -la "$RUNNER_TEMP/smoke"
+          ls -la "$db"
           du -h "$db"
 
       - name: Free the slob
