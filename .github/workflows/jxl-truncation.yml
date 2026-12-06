@@ -63,8 +63,8 @@ jobs:
           from ssimulacra2 import compute_ssimulacra2
 
           DISPLAY = 330
-          Q       = 30
-          DISTS   = ("1", "2", "3", "4", "6")
+          QS      = (30, 50, 70, 85)      # JPEG quality sweep at 330 px: what quality costs in bytes
+          JXLS    = ("2", "4", "6")       # JXL distances
           UA      = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
           urls    = json.load(open("tests/data/jxl-sample.json"))
           work    = tempfile.mkdtemp()
@@ -72,7 +72,6 @@ jobs:
           os.makedirs("jxl-sample", exist_ok=True)
 
           def fetch(u):
-              """Sample bytes come from the cache when present; a dead entry skips."""
               dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
               if os.path.exists(dest):
                   return open(dest, "rb").read()
@@ -84,7 +83,7 @@ jobs:
                       return d
                   except urllib.error.HTTPError as e:
                       if e.code not in (429, 500, 502, 503, 504):
-                          print("  dead sample (%d): %s" % (e.code, u[-55:]))
+                          print("  dead sample (%d)" % e.code)
                           return None
                       time.sleep(2 ** attempt)
                   except Exception:
@@ -92,24 +91,31 @@ jobs:
               return None
 
           def score(ref_png, png):
-              # SSIMULACRA2 wants both images at the same size: the phone's 330 px
               return float(compute_ssimulacra2(ref_png, png))
 
-          def encode(src, dist, tag, size=None):
-              """cjxl -> bytes on disk; returns (path, bytes, decoded-to-330 path)."""
+          def jxl(src, dist, tag, size):
+              """cjxl on a local file, decode, resample to `size`, return bytes+png."""
               jp = os.path.join(work, tag + ".jxl")
               subprocess.run(["cjxl", "-d", dist, "-e", "7", src, jp], capture_output=True, timeout=180)
               if not os.path.exists(jp):
                   return None
-              raw = jp + ".png"
+              raw, small = jp + ".png", os.path.join(work, tag + "_330.png")
               if subprocess.run(["djxl", jp, raw], capture_output=True, timeout=120).returncode != 0:
                   return None
-              dec = Image.open(raw).convert("RGB")
-              small = os.path.join(work, tag + "_330.png")
-              if dec.size != size:
-                  dec = dec.resize(size, Image.LANCZOS)
-              dec.save(small, "PNG")
-              return {"bytes": os.path.getsize(jp), "png": small}
+              im = Image.open(raw)
+              mode = im.mode                       # a 16-bit decode silently poisons the score
+              im = im.convert("RGB")
+              if im.size != size:
+                  im = im.resize(size, Image.LANCZOS)
+              im.save(small, "PNG")
+              return {"bytes": os.path.getsize(jp), "png": small, "mode": mode}
+
+          def jpeg(im, q, tag):
+              buf = io.BytesIO()
+              im.save(buf, "JPEG", quality=q, optimize=True, progressive=True)
+              p = os.path.join(work, tag + ".jpg")
+              open(p, "wb").write(buf.getvalue())
+              return {"bytes": len(buf.getvalue()), "png": p}
 
           rows, skipped = [], 0
           for n, u in enumerate(urls, 1):
@@ -118,72 +124,100 @@ jobs:
                   skipped += 1
                   continue
               try:
-                  im = Image.open(io.BytesIO(src)).convert("RGB")
+                  im0 = Image.open(io.BytesIO(src))
+                  src_mode, src_size = im0.mode, im0.size
+                  im = im0.convert("RGB")
               except Exception:
                   skipped += 1
                   continue
-
-              # reference: the 500 px thumb resampled to what the reader sees
               ref = im.resize((DISPLAY, max(1, round(DISPLAY * im.height / im.width))), Image.LANCZOS)
-              refp = os.path.join(work, "i%d_ref330.png" % n)
+              refp = os.path.join(work, "i%d_ref.png" % n)
               ref.save(refp, "PNG")
+              srcp = os.path.join(work, "i%d.src2" % n)
+              im.save(srcp, "PNG")                     # the 500 px source, losslessly re-wrapped
 
-              # A: 330 px, JPEG q30
-              buf = io.BytesIO()
-              ref.save(buf, "JPEG", quality=Q, optimize=True, progressive=True)
-              a_bytes = len(buf.getvalue())
-              ap = os.path.join(work, "i%d_a.jpg" % n)
-              open(ap, "wb").write(buf.getvalue())
-              a_score = score(refp, ap)
+              row = {"src_mode": src_mode, "src_size": src_size, "jpeg330": {}, "jxl330": {},
+                     "jpeg500": None, "jxl500": {}}
+              for q in QS:
+                  g = jpeg(ref, q, "i%d_j%d" % (n, q))
+                  row["jpeg330"][str(q)] = {"bytes": g["bytes"], "score": score(refp, g["png"])}
 
-              # B: same 330 px pixels, JXL (lossless PNG in, so only the codec differs)
-              # C: 500 px source, JXL, then the same downscale the phone would do
-              srcp = os.path.join(work, "i%d.src" % n)
-              open(srcp, "wb").write(src)
-              B, C = {}, {}
-              for d in DISTS:
-                  b = encode(refp, d, "i%d_b%s" % (n, d), size=ref.size)
-                  c = encode(srcp, d, "i%d_c%s" % (n, d), size=ref.size)
+              # 500 px JPEG q30, then the downscale the phone would do: the srcset trick,
+              # no new format, so it prices the resolution gain on its own
+              big = jpeg(im, 30, "i%d_j500" % n)
+              bp = os.path.join(work, "i%d_j500_330.png" % n)
+              bd = Image.open(big["png"]).convert("RGB")
+              if bd.size != ref.size:
+                  bd = bd.resize(ref.size, Image.LANCZOS)
+              bd.save(bp, "PNG")
+              row["jpeg500"] = {"bytes": big["bytes"], "score": score(refp, bp)}
+
+              for d in JXLS:
+                  b = jxl(refp, d, "i%d_b%s" % (n, d), ref.size)
                   if b:
-                      B[d] = {"bytes": b["bytes"], "score": score(refp, b["png"])}
+                      row["jxl330"][d] = {"bytes": b["bytes"], "score": score(refp, b["png"]), "mode": b["mode"]}
+                  c = jxl(srcp, d, "i%d_c%s" % (n, d), ref.size)
                   if c:
-                      C[d] = {"bytes": c["bytes"], "score": score(refp, c["png"])}
-
-              rows.append({"a": {"bytes": a_bytes, "score": a_score}, "b": B, "c": C})
-              print("  %2d/%d  A %5.1f KB %5.1f | B(-d2) %s | C(-d2) %s"
-                    % (n, len(urls), a_bytes / 1024, a_score,
-                       ("%5.1f KB %5.1f" % (B["2"]["bytes"] / 1024, B["2"]["score"])) if "2" in B else "  -",
-                       ("%5.1f KB %5.1f" % (C["2"]["bytes"] / 1024, C["2"]["score"])) if "2" in C else "  -"))
+                      row["jxl500"][d] = {"bytes": c["bytes"], "score": score(refp, c["png"]), "mode": c["mode"]}
+              rows.append(row)
+              print("  %2d/%d %-5s A %4.1fKB %4.1f | q85 %s | jpg500 %s | jxl500 -d6 %s"
+                    % (n, len(urls), src_mode,
+                       row["jpeg330"]["30"]["bytes"] / 1024, row["jpeg330"]["30"]["score"],
+                       "%4.1fKB %4.1f" % (row["jpeg330"]["85"]["bytes"] / 1024, row["jpeg330"]["85"]["score"]),
+                       "%4.1fKB %4.1f" % (row["jpeg500"]["bytes"] / 1024, row["jpeg500"]["score"]),
+                       ("%4.1fKB %4.1f" % (row["jxl500"]["6"]["bytes"] / 1024, row["jxl500"]["6"]["score"]))
+                       if "6" in row["jxl500"] else "     -"))
 
           def mean(xs):
               xs = [x for x in xs if x is not None]
               return sum(xs) / len(xs) if xs else float("nan")
 
-          a_b, a_s = mean(r["a"]["bytes"] for r in rows), mean(r["a"]["score"] for r in rows)
-          print("\n=== %d images scored at %d px (SSIMULACRA2, 90 = visually indistinguishable) ==="
-                % (len(rows), DISPLAY))
-          print("skipped: %d" % skipped)
-          print("A  330px JPEG q30     %6.1f KB   score %.1f" % (a_b / 1024, a_s))
-          for label, key in (("B  330px JXL", "b"), ("C  500px JXL->330", "c")):
-              print("%s:" % label)
-              for d in DISTS:
-                  g = [r[key][d] for r in rows if d in r[key]]
-                  if g:
-                      print("   -d%-2s %6.1f KB   score %5.1f   (%+.0f%% bytes, %+.1f score vs A)"
-                            % (d, mean(x["bytes"] for x in g) / 1024, mean(x["score"] for x in g),
-                               100 * (mean(x["bytes"] for x in g) / a_b - 1),
-                               mean(x["score"] for x in g) - a_s))
-          # the row that matters: same quality as the q30 JPEG, how many bytes?
-          for label, key in (("B", "b"), ("C", "c")):
-              cand = [(abs(mean(x["score"] for x in [r[key][d] for r in rows if d in r[key]]) - a_s),
-                       d) for d in DISTS if any(d in r[key] for r in rows)]
-              cand = [c for c in cand if c[0] == c[0]]
-              if cand:
-                  d = min(cand)[1]
-                  g = [r[key][d] for r in rows if d in r[key]]
-                  print("closest to A's quality: %s -d%s -> %6.1f KB (%.2fx A) at score %.1f"
-                        % (label, d, mean(x["bytes"] for x in g) / 1024,
-                           mean(x["bytes"] for x in g) / a_b, mean(x["score"] for x in g)))
+          def agg(key, d):
+              g = [r[key].get(d) for r in rows if d in r[key]]
+              return mean(x["bytes"] for x in g), mean(x["score"] for x in g), len(g)
+
+          a_b, a_s, _ = agg("jpeg330", "30")
+          print("\n=== %d images, %d skipped, scored at %d px (SSIMULACRA2; >=90 reads as "
+                "visually indistinguishable, 50 as clearly damaged) ===" % (len(rows), skipped, DISPLAY))
+          print("modes: %s" % {m: sum(1 for r in rows if r["src_mode"] == m) for m in {r["src_mode"] for r in rows}})
+          print("\n  plan                          bytes    score   vs plan")
+          print("  JPEG 330 q30               %6.1f KB  %5.1f" % (a_b / 1024, a_s))
+          for q in QS[1:]:
+              b, s2, _ = agg("jpeg330", str(q))
+              print("  JPEG 330 q%-3d              %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
+                    % (q, b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
+          b, s2, _ = agg("jpeg500", "")
+          print("  JPEG 500 q30 -> 330        %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
+                % (b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
+          for label, key in (("JXL 330", "jxl330"), ("JXL 500 -> 330", "jxl500")):
+              for d in JXLS:
+                  b, s2, k = agg(key, d)
+                  if k:
+                      print("  %-18s -d%s      %6.1f KB  %5.1f   %+.0f%% bytes, %+.1f"
+                            % (label, d, b / 1024, s2, 100 * (b / a_b - 1), s2 - a_s))
+          # the two questions that decide the store: bytes at A's quality, quality at A's bytes
+          print("\n  bytes to reach the plan's score of %.1f:" % a_s)
+          for label, key, ds in (("JPEG 330", "jpeg330", [str(q) for q in QS]),
+                                 ("JXL 330", "jxl330", list(JXLS)),
+                                 ("JXL 500->330", "jxl500", list(JXLS))):
+              pts = [(agg(key, d)[1], agg(key, d)[0]) for d in ds if agg(key, d)[2]]
+              pts = sorted(p for p in pts if p[0] == p[0])
+              if len(pts) < 2:
+                  continue
+              for (s1, b1), (s2, b2) in zip(pts, pts[1:]):
+                  if s1 <= a_s <= s2:
+                      t = (a_s - s1) / (s2 - s1)
+                      print("    %-13s %6.1f KB (%.2fx plan)" % (label, (b1 + t * (b2 - b1)) / 1024,
+                                                                  (b1 + t * (b2 - b1)) / a_b))
+                      break
+          print("\n  best score at the plan's %0.1f KB:" % (a_b / 1024))
+          cands = [("JPEG 330 q30", agg("jpeg330", "30"))]
+          cands += [("JPEG 500 q30->330", agg("jpeg500", ""))]
+          cands += [("JXL 330 -d%s" % d, agg("jxl330", d)) for d in JXLS]
+          cands += [("JXL 500 -d%s" % d, agg("jxl500", d)) for d in JXLS]
+          near = sorted((abs(b - a_b), lbl, b, s2) for lbl, (b, s2, k) in cands if k)[:6]
+          for _, lbl, b, s2 in near:
+              print("    %-18s %6.1f KB  score %5.1f" % (lbl, b / 1024, s2))
           json.dump({"rows": rows, "skipped": skipped}, open("jxl-truncation.json", "w"), indent=1)
           PY
           ls -la jxl-truncation.json
