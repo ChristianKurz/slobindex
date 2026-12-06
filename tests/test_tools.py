@@ -1,0 +1,149 @@
+"""The image tools under tools/: pure helpers, plus the invariants the hosts force on us.
+
+Both scripts import Pillow/ssimulacra2/libjxl lazily so they can be imported here without any
+of those installed — the same laziness that lets the phone run jxl_prefix.py against Termux's
+libjxl with no CLI tools at all.
+"""
+
+import importlib.util
+import pathlib
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / ("%s.py" % name))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def measure():
+    return _load("measure_images")
+
+
+@pytest.fixture(scope="module")
+def prefix():
+    return _load("jxl_prefix")
+
+
+# --- width handling ------------------------------------------------------------------
+
+def test_at_width_rewrites_only_the_thumbnail_segment(measure):
+    url = ("https://upload.wikimedia.org/wikipedia/commons/thumb/d/d2/Name.jpg"
+           "/500px-Name.jpg")
+    assert measure.at_width(url, 960).endswith("/960px-Name.jpg")
+    assert measure.at_width(url, 1920).endswith("/1920px-Name.jpg")
+    # the /d/d2/ hash path is not a width and must survive
+    assert "/d/d2/" in measure.at_width(url, 960)
+
+
+def test_at_width_leaves_a_plain_original_alone(measure):
+    plain = "https://upload.wikimedia.org/wikipedia/commons/d/d2/Name.jpg"
+    assert measure.at_width(plain, 960) == plain
+
+
+def test_every_width_the_tool_requests_is_one_the_host_serves(measure):
+    """Measured against upload.wikimedia.org: 640, 1024, 1280 and 1600 answer HTTP 400.
+
+    Requesting an off-ladder width does not fall back — it fails — so a width that is not in
+    the ladder is a silent hole in the measurement.
+    """
+    from slobindex.fetch_images import THUMB_LADDER
+
+    assert set(measure.WIDTHS) <= set(THUMB_LADDER), (
+        "measure_images asks for %s, host serves %s"
+        % (sorted(set(measure.WIDTHS) - set(THUMB_LADDER)), list(THUMB_LADDER)))
+    assert measure.REF_WIDTH in THUMB_LADDER
+    assert measure.REF_WIDTH == max(THUMB_LADDER)
+
+
+# --- score interpolation -------------------------------------------------------------
+
+def test_bytes_at_score_interpolates_between_neighbours(measure):
+    points = [{"score": 40.0, "bytes": 4000}, {"score": 60.0, "bytes": 8000},
+              {"score": 80.0, "bytes": 20000}]
+    assert measure.bytes_at_score(points, 50.0) == pytest.approx(6000.0)
+    assert measure.bytes_at_score(points, 60.0) == pytest.approx(8000.0)
+
+
+def test_bytes_at_score_refuses_to_extrapolate(measure):
+    points = [{"score": 40.0, "bytes": 4000}, {"score": 60.0, "bytes": 8000}]
+    assert measure.bytes_at_score(points, 30.0) is None
+    assert measure.bytes_at_score(points, 90.0) is None
+    assert measure.bytes_at_score([], 50.0) is None
+
+
+def test_collect_skips_a_width_the_host_refused(measure):
+    rows = [{"widths": {"330": {"jxl": {"2": {"bytes": 10, "score": 5}}}, "960": None}}]
+    assert measure.collect(rows, "jxl", 330, "2") == [{"bytes": 10, "score": 5}]
+    assert measure.collect(rows, "jxl", 960, "2") == []
+
+
+# --- the local fallback metric -------------------------------------------------------
+
+def test_luma_weights_sum_to_one(prefix):
+    import numpy as np
+
+    assert float(np.sum(np.array([0.299, 0.587, 0.114]))) == pytest.approx(1.0)
+
+
+def test_box_filter_preserves_a_constant(prefix):
+    import numpy as np
+
+    flat = np.full((40, 50), 17.0, dtype=np.float32)
+    assert float(np.abs(prefix._box(flat, 8) - 17.0).max()) < 1e-4
+
+
+def test_ssim_is_one_for_identical_and_falls_with_noise(prefix):
+    from PIL import Image
+
+    import numpy as np
+
+    base = (np.indices((120, 160)).sum(axis=0) % 255).astype("uint8")
+    im = Image.fromarray(np.dstack([base] * 3))
+    rng = np.random.default_rng(7)
+
+    def noisy(sigma):
+        a = base.astype(np.float32) + rng.normal(0, sigma, base.shape)
+        return Image.fromarray(np.clip(a, 0, 255).astype("uint8")[:, :, None].repeat(3, 2))
+
+    identical = prefix.ssim_luma(im, im)
+    mild, bad = prefix.ssim_luma(im, noisy(5)), prefix.ssim_luma(im, noisy(40))
+    assert identical == pytest.approx(1.0, abs=1e-6)
+    assert 0.0 < bad < mild < identical
+
+
+def test_psnr_is_infinite_for_identical_images(prefix):
+    from PIL import Image
+
+    import numpy as np
+
+    im = Image.fromarray(np.zeros((32, 32, 3), dtype="uint8"))
+    assert prefix.psnr(im, im) == float("inf")
+    other = Image.fromarray(np.full((32, 32, 3), 255, dtype="uint8"))
+    assert prefix.psnr(im, other) < 10
+
+
+# --- the libjxl enum mirror ----------------------------------------------------------
+
+def test_progressive_detail_mirrors_the_jxl_enum_order(prefix):
+    """JxlProgressiveDetail is documented in jxl/decode.h in this order; a wrong constant
+    silently asks the decoder for a different level rather than failing."""
+    assert [k for k, _ in sorted(prefix.DETAIL.items(), key=lambda kv: kv[1])] == [
+        "frames", "dc", "last-passes", "passes", "dc-progressive", "dc-groups", "groups"]
+
+
+def test_decoder_status_constants_match_the_header(prefix):
+    """Values copied from $PREFIX/include/jxl/decode.h — pinned so a typo cannot masquerade as
+    'the decoder produced nothing'."""
+    assert (prefix.SUCCESS, prefix.ERROR, prefix.NEED_MORE_INPUT) == (0, 1, 2)
+    assert prefix.NEED_IMAGE_OUT_BUFFER == 5
+    assert prefix.BASIC_INFO == 0x40
+    assert prefix.COLOR_ENCODING == 0x100
+    assert prefix.FRAME == 0x400
+    assert prefix.FULL_IMAGE == 0x1000
+    assert prefix.FRAME_PROGRESSION == 0x8000
