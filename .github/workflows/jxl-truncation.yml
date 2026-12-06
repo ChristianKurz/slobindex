@@ -1,22 +1,23 @@
-# Two questions, one run.
+# Does a higher source resolution buy quality at equal bytes? And is JXL worth using at all?
 #
-# 1. THE TRUNCATION IDEA. Store one 500 px JXL per image and ship a prefix of it, relying on
-#    progressive coding so the prefix still renders. Format-wise JXL supports this; the
-#    question is whether the tooling does. The run prints what djxl says when handed a
-#    truncated codestream, and what cjxl offers for progressive/grouped encoding.
+# Everything is scored with SSIMULACRA2 (the metric the JPEG XL authors use: 0-100, where 90
+# means "visually indistinguishable" and 50 means "clearly damaged"), against a 330 px Lanczos
+# reference — the size a phone actually renders.
 #
-# 2. JXL AT MATCHED QUALITY. -d1 is near-lossless, so comparing it to a q30 JPEG compares
-#    sizes at different qualities. This sweeps cjxl distances, scores every decode with SSIM
-#    against a 330 px reference, and reports how many bytes JXL needs to reach the quality
-#    the q30 JPEG already has. That decides whether the store should be JXL at all.
+# Three pipelines, so codec and resolution stop being confounded:
+#   A  330 px -> JPEG q30                 the current plan
+#   B  330 px -> JXL at several -d        same pixels, different codec: isolates JXL's gain
+#   C  500 px -> JXL at several -d, decoded and downscaled to 330
+#                                         more source pixels then resampled: the basis of the
+#                                         "ship a prefix of a bigger image" idea
+# For each we report bytes and score, then the JXL distance whose score matches A's and how
+# many bytes that takes.
+#
+# One sample set, committed (tests/data/jxl-sample.json) and cached, so runs are comparable.
 name: jxl-truncation
 
 on:
   workflow_dispatch:
-    inputs:
-      count:
-        description: "how many images to measure"
-        default: "50"
 
 permissions:
   contents: read
@@ -42,54 +43,39 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq libjxl-tools
-          echo "--- tools ---"
-          dpkg -L libjxl-tools | grep -E "/bin/" | sed 's#.*/##' | sort | tr '\n' ' '; echo
           cjxl --version 2>&1 | head -1
           djxl --version 2>&1 | head -1
           echo "--- djxl: any truncation support? ---"
           djxl --help 2>&1 | grep -i -E "partial|truncat" || echo "(none offered)"
-          echo "--- cjxl: progressive / grouping options ---"
-          cjxl --help 2>&1 | grep -i -E "progressive|group|responsive" || echo "(none named)"
 
       - name: Cache the sample images
-        id: sample
         uses: actions/cache@v6
         with:
           path: jxl-sample
-          # keyed by the committed list, so a changed sample re-fetches and an unchanged
-          # one runs without touching Wikimedia at all
           key: jxl-sample-${{ hashFiles('tests/data/jxl-sample.json') }}
 
       - name: Measure
         run: |
           set -euo pipefail
-          uv run --with pillow --with scikit-image python - <<'PY'
+          uv run --with pillow --with numpy --with ssimulacra2 python - <<'PY'
           import hashlib, io, json, os, subprocess, tempfile, time, urllib.error, urllib.request
-          import numpy as np
           from PIL import Image
-          from skimage.metrics import structural_similarity as ssim
+          from ssimulacra2 import compute_ssimulacra2
 
           DISPLAY = 330
           Q       = 30
           DISTS   = ("1", "2", "3", "4", "6")
           UA      = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
           urls    = json.load(open("tests/data/jxl-sample.json"))
+          work    = tempfile.mkdtemp()
 
-          def score(ref, img):
-              if img.size != ref.size:
-                  img = img.resize(ref.size, Image.LANCZOS)
-              return float(ssim(np.asarray(ref), np.asarray(img), channel_axis=2, data_range=255))
-
-          # The sample is fixed and committed, so its bytes are fetched once and reused: a
-          # 429 from Wikimedia used to kill the run, and a changing sample made results
-          # incomparable between runs.
           os.makedirs("jxl-sample", exist_ok=True)
+
           def fetch(u):
+              """Sample bytes come from the cache when present; a dead entry skips."""
               dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
               if os.path.exists(dest):
                   return open(dest, "rb").read()
-              # a renamed or deleted file must skip, not kill a 50-image run; only 429 and
-              # 5xx are worth retrying
               for attempt in range(5):
                   try:
                       d = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
@@ -98,86 +84,107 @@ jobs:
                       return d
                   except urllib.error.HTTPError as e:
                       if e.code not in (429, 500, 502, 503, 504):
-                          print("  dead sample (%d): %s" % (e.code, u[-60:]))
+                          print("  dead sample (%d): %s" % (e.code, u[-55:]))
                           return None
                       time.sleep(2 ** attempt)
-                  except Exception as e:
-                      if attempt == 4:
-                          print("  fetch failed (%s): %s" % (type(e).__name__, u[-60:]))
+                  except Exception:
                       time.sleep(1)
               return None
-          print("sample: %d committed URLs" % len(urls))
 
-          work, rows, djxl_note = tempfile.mkdtemp(), [], None
+          def score(ref_png, png):
+              # SSIMULACRA2 wants both images at the same size: the phone's 330 px
+              return float(compute_ssimulacra2(ref_png, png))
+
+          def encode(src, dist, tag, size=None):
+              """cjxl -> bytes on disk; returns (path, bytes, decoded-to-330 path)."""
+              jp = os.path.join(work, tag + ".jxl")
+              subprocess.run(["cjxl", "-d", dist, "-e", "7", src, jp], capture_output=True, timeout=180)
+              if not os.path.exists(jp):
+                  return None
+              raw = jp + ".png"
+              if subprocess.run(["djxl", jp, raw], capture_output=True, timeout=120).returncode != 0:
+                  return None
+              dec = Image.open(raw).convert("RGB")
+              small = os.path.join(work, tag + "_330.png")
+              if dec.size != size:
+                  dec = dec.resize(size, Image.LANCZOS)
+              dec.save(small, "PNG")
+              return {"bytes": os.path.getsize(jp), "png": small}
+
+          rows, skipped = [], 0
           for n, u in enumerate(urls, 1):
               src = fetch(u)
               if src is None:
-                  print("  skip (fetch failed)"); continue
+                  skipped += 1
+                  continue
               try:
                   im = Image.open(io.BytesIO(src)).convert("RGB")
-              except Exception as e:
-                  print("  skip (%s)" % type(e).__name__); continue
+              except Exception:
+                  skipped += 1
+                  continue
+
+              # reference: the 500 px thumb resampled to what the reader sees
+              ref = im.resize((DISPLAY, max(1, round(DISPLAY * im.height / im.width))), Image.LANCZOS)
+              refp = os.path.join(work, "i%d_ref330.png" % n)
+              ref.save(refp, "PNG")
+
+              # A: 330 px, JPEG q30
+              buf = io.BytesIO()
+              ref.save(buf, "JPEG", quality=Q, optimize=True, progressive=True)
+              a_bytes = len(buf.getvalue())
+              ap = os.path.join(work, "i%d_a.jpg" % n)
+              open(ap, "wb").write(buf.getvalue())
+              a_score = score(refp, ap)
+
+              # B: same 330 px pixels, JXL (lossless PNG in, so only the codec differs)
+              # C: 500 px source, JXL, then the same downscale the phone would do
               srcp = os.path.join(work, "i%d.src" % n)
               open(srcp, "wb").write(src)
-              ref = im.resize((DISPLAY, max(1, DISPLAY * im.height // im.width)), Image.LANCZOS)
-
-              # A: the current plan, 330 px JPEG q30
-              a330 = im.resize(ref.size, Image.LANCZOS)
-              buf = io.BytesIO(); a330.save(buf, "JPEG", quality=Q, optimize=True, progressive=True)
-              a_bytes = len(buf.getvalue())
-              a_ssim = score(ref, Image.open(io.BytesIO(buf.getvalue())).convert("RGB"))
-
-              # JXL at several distances, scored the same way
-              sweep = {}
+              B, C = {}, {}
               for d in DISTS:
-                  jp = os.path.join(work, "i%d_d%s.jxl" % (n, d))
-                  subprocess.run(["cjxl", "-d", d, "-e", "7", srcp, jp],
-                                 capture_output=True, timeout=180)
-                  if not os.path.exists(jp):
-                      continue
-                  out = jp + ".png"
-                  r = subprocess.run(["djxl", jp, out], capture_output=True, timeout=120)
-                  if r.returncode != 0 or not os.path.exists(out):
-                      continue
-                  sweep[d] = {"bytes": os.path.getsize(jp),
-                              "ssim": score(ref, Image.open(out).convert("RGB"))}
+                  b = encode(refp, d, "i%d_b%s" % (n, d), size=ref.size)
+                  c = encode(srcp, d, "i%d_c%s" % (n, d), size=ref.size)
+                  if b:
+                      B[d] = {"bytes": b["bytes"], "score": score(refp, b["png"])}
+                  if c:
+                      C[d] = {"bytes": c["bytes"], "score": score(refp, c["png"])}
 
-              # truncation probe: cut the file to A's byte count and ask djxl to decode
-              probe = None
-              d3 = os.path.join(work, "i%d_d3.jxl" % n)
-              if os.path.exists(d3):
-                  data = open(d3, "rb").read()
-                  cut = os.path.join(work, "i%d_cut.jxl" % n)
-                  open(cut, "wb").write(data[:a_bytes])
-                  r = subprocess.run(["djxl", cut, cut + ".png"], capture_output=True, timeout=120)
-                  probe = {"exit": r.returncode,
-                           "log": (r.stderr or b"").decode()[-160:].strip()}
-                  if r.returncode != 0 and djxl_note is None:
-                      djxl_note = probe["log"]
-
-              rows.append({"a_bytes": a_bytes, "a_ssim": a_ssim, "sweep": sweep})
-              print("  %2d/%d  A(330px q30) %5.1f KB ssim %.4f | %s"
-                    % (n, len(urls), a_bytes / 1024, a_ssim,
-                       "  ".join("-d%s %.1fKB %.4f" % (d, v["bytes"] / 1024, v["ssim"])
-                                 for d, v in sweep.items())))
+              rows.append({"a": {"bytes": a_bytes, "score": a_score}, "b": B, "c": C})
+              print("  %2d/%d  A %5.1f KB %5.1f | B(-d2) %s | C(-d2) %s"
+                    % (n, len(urls), a_bytes / 1024, a_score,
+                       ("%5.1f KB %5.1f" % (B["2"]["bytes"] / 1024, B["2"]["score"])) if "2" in B else "  -",
+                       ("%5.1f KB %5.1f" % (C["2"]["bytes"] / 1024, C["2"]["score"])) if "2" in C else "  -"))
 
           def mean(xs):
               xs = [x for x in xs if x is not None]
               return sum(xs) / len(xs) if xs else float("nan")
 
-          a_b, a_q = mean(r["a_bytes"] for r in rows), mean(r["a_ssim"] for r in rows)
-          print("\n=== %d images, scored at %d px ===" % (len(rows), DISPLAY))
-          print("A  330px JPEG q30: %6.1f KB   SSIM %.4f" % (a_b / 1024, a_q))
-          print("JXL, same scoring:")
-          for d in DISTS:
-              bg = [r["sweep"][d]["bytes"] for r in rows if d in r["sweep"]]
-              sg = [r["sweep"][d]["ssim"] for r in rows if d in r["sweep"]]
-              if bg:
-                  print("   -d%-2s %6.1f KB   SSIM %.4f   (%+.0f%% bytes vs A, %+.4f SSIM)"
-                        % (d, mean(bg) / 1024, mean(sg), 100 * (mean(bg) / a_b - 1), mean(sg) - a_q))
-          print("\ntruncation probe (cut to A's byte count): %s"
-                % (djxl_note or "decoded fine"))
-          json.dump({"rows": rows, "djxl_note": djxl_note}, open("jxl-truncation.json", "w"), indent=1)
+          a_b, a_s = mean(r["a"]["bytes"] for r in rows), mean(r["a"]["score"] for r in rows)
+          print("\n=== %d images scored at %d px (SSIMULACRA2, 90 = visually indistinguishable) ==="
+                % (len(rows), DISPLAY))
+          print("skipped: %d" % skipped)
+          print("A  330px JPEG q30     %6.1f KB   score %.1f" % (a_b / 1024, a_s))
+          for label, key in (("B  330px JXL", "b"), ("C  500px JXL->330", "c")):
+              print("%s:" % label)
+              for d in DISTS:
+                  g = [r[key][d] for r in rows if d in r[key]]
+                  if g:
+                      print("   -d%-2s %6.1f KB   score %5.1f   (%+.0f%% bytes, %+.1f score vs A)"
+                            % (d, mean(x["bytes"] for x in g) / 1024, mean(x["score"] for x in g),
+                               100 * (mean(x["bytes"] for x in g) / a_b - 1),
+                               mean(x["score"] for x in g) - a_s))
+          # the row that matters: same quality as the q30 JPEG, how many bytes?
+          for label, key in (("B", "b"), ("C", "c")):
+              cand = [(abs(mean(x["score"] for x in [r[key][d] for r in rows if d in r[key]]) - a_s),
+                       d) for d in DISTS if any(d in r[key] for r in rows)]
+              cand = [c for c in cand if c[0] == c[0]]
+              if cand:
+                  d = min(cand)[1]
+                  g = [r[key][d] for r in rows if d in r[key]]
+                  print("closest to A's quality: %s -d%s -> %6.1f KB (%.2fx A) at score %.1f"
+                        % (label, d, mean(x["bytes"] for x in g) / 1024,
+                           mean(x["bytes"] for x in g) / a_b, mean(x["score"] for x in g)))
+          json.dump({"rows": rows, "skipped": skipped}, open("jxl-truncation.json", "w"), indent=1)
           PY
           ls -la jxl-truncation.json
 
@@ -187,3 +194,4 @@ jobs:
           path: jxl-truncation.json
           retention-days: 14
           compression-level: 9
+          if-no-files-found: ignore
