@@ -105,6 +105,10 @@ jobs:
                   for k in range(shards):
                       rows.append({"lang": lang, "vol": v, "shard": k + 1, "shards": shards})
           print("matrix=" + json.dumps({"include": rows}))
+          vols_out = {}
+          for r in rows:
+              vols_out[(r["lang"], r["vol"])] = {"lang": r["lang"], "vol": r["vol"]}
+          print("volumes=" + json.dumps({"include": sorted(vols_out.values(), key=lambda r: (r["lang"], r["vol"]))}))
           PY
           echo "planned jobs:"; grep -o '"lang": "[a-z]*", "vol": "[0-9]*", "shard": [0-9]*, "shards": [0-9]*' "$GITHUB_OUTPUT" || true
 
@@ -136,9 +140,58 @@ jobs:
           compression-level: 9
           if-no-files-found: error
 
+  # Fetch each slob volume ONCE and pass it on as an artifact.
+  #
+  # Every shard used to fetch its own whole volume from the RWTH mirror: five shards of
+  # vol-01 meant five downloads of the same 4.2 GB. Measured, a de build pulled 44.5 GB
+  # from the mirror; once per volume is 9.7 GB. The shards then read the same bytes from
+  # blob storage, which is same-region and does not rate-limit, so the mirror is touched
+  # once per volume instead of once per shard.
+  fetch:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.volumes) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build
+
+      - name: Download the volume
+        env:
+          LANG_CODE: ${{ matrix.lang }}
+          DUMP: ${{ inputs.dump || '20261101' }}
+          VOL: ${{ matrix.vol }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/slobs"
+          uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
+            --dest "$RUNNER_TEMP/slobs" --volume "$VOL"
+          ls -la "$RUNNER_TEMP/slobs"
+
+      - name: Upload the slob
+        uses: actions/upload-artifact@v4
+        with:
+          name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
+          path: ${{ runner.temp }}/slobs/*.slob
+          # already-compressed LZMA2: deflate would cost minutes for a percent
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   volume:
     name: volume ${{ matrix.lang }} ${{ matrix.vol }} shard ${{ matrix.shard }}/${{ matrix.shards }}
-    needs: plan
+    needs: [plan, fetch]
     runs-on: ubuntu-latest
     timeout-minutes: 420
     strategy:
@@ -172,16 +225,21 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch the volume
+      - name: Download the volume
+        uses: actions/download-artifact@v4
+        with:
+          name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
+          path: ${{ runner.temp }}/slobs
+
+      - name: Check the volume
         env:
-          LANG_CODE: ${{ matrix.lang }}
-          DUMP: ${{ inputs.dump || '20261101' }}
           VOL: ${{ matrix.vol }}
         run: |
           set -euo pipefail
-          uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
-            --dest "$RUNNER_TEMP/slobs" --volume "$VOL"
           ls -la "$RUNNER_TEMP/slobs"
+          # a truncated or missing slob must fail here, not after four hours of building
+          [ -n "$(find "$RUNNER_TEMP/slobs" -name "*-vol-${VOL}.slob" -size +100M)" ] || {
+            echo "::error::vol ${VOL}: no usable .slob downloaded"; exit 1; }
 
       - name: Download pageviews
         if: ${{ inputs.popularity != 'false' }}
