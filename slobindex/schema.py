@@ -63,7 +63,7 @@ DOCS_SEL = "key, norm, vol, bin, item, lat, lon, slug"
 
 # The tables a merged corpus carries. fts_stage is a build aid (plain text so the merger
 # can rebuild a contentless fts, which SQL cannot read from zstd); merge_corpus drops it.
-TABLES = ("articles", "refs", "docs", "edges", "aliases", "dict", "meta", "fts_stage", "md_seg")
+TABLES = ("articles", "refs", "docs", "edges", "aliases", "dict", "meta", "md_seg")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT);
@@ -111,8 +111,6 @@ CREATE TABLE IF NOT EXISTS edges(src INTEGER, dst INTEGER);
 CREATE TABLE IF NOT EXISTS aliases(norm TEXT, doc INTEGER, key TEXT);
 CREATE TABLE IF NOT EXISTS dict(name TEXT PRIMARY KEY, lang TEXT, data BLOB);
 
-CREATE TABLE IF NOT EXISTS fts_stage(rowid INTEGER PRIMARY KEY, key TEXT, vol TEXT,
-  bin INTEGER, item INTEGER, text TEXT);
 """
 
 

@@ -94,11 +94,9 @@ def test_duplicate_titles_collapse_to_one_article(tmp_path, monkeypatch, slob):
     con = sqlite3.connect(db)
     n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
     refs = con.execute("SELECT count(*) FROM refs").fetchone()[0]
-    fts = con.execute("SELECT count(*) FROM fts").fetchone()[0]
     con.close()
     assert n == 1, "one title, one article row"
     assert refs == 1, "refs must not carry the duplicates either"
-    assert fts == 1
 
 
 def test_doc_ids_dense_and_edges_resolve(tmp_path, monkeypatch, slob):
@@ -134,33 +132,22 @@ def test_edges_to_skipped_articles_are_dropped(tmp_path, monkeypatch, slob):
     assert edges == 0, "both targets were skipped, so there is nothing to point at"
 
 
-def test_fts_rowid_matches_the_article(tmp_path, monkeypatch, slob):
-    """A contentless fts keeps no values: the rowid is the only link to the article."""
+def test_a_part_carries_no_index_text(tmp_path, monkeypatch, slob):
+    """A part ships articles and segments only.
+
+    It used to stage the first 1500 characters of every article as plain text so the merge
+    could index it — 35 % of a part, and 10 GB of dead pages once the merge dropped it.
+    The merge builds the index from `md_seg` instead, so a part must carry neither.
+    """
     pages = {"Katze": page("Katze", "Die Hauskatze ist ein Raubtier.")}
     db, _ = build(tmp_path, monkeypatch, slob, pages)
     con = sqlite3.connect(db)
-    hits = con.execute(
-        "SELECT a.key FROM fts JOIN articles a ON a.rowid = fts.rowid WHERE fts MATCH 'hauskatze'"
-    ).fetchall()
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    fts = con.execute("SELECT count(*) FROM fts").fetchone()[0]
     con.close()
-    assert hits == [("Katze",)]
+    assert "fts_stage" not in names, "the staged text should not exist at all"
+    assert fts == 0, "parts do not build an index; the merge does"
 
-
-def test_fts_stage_holds_the_searchable_text(tmp_path, monkeypatch, slob):
-    """The merge rebuilds fts from fts_stage, so the stage must have one row per article."""
-    pages = {
-        "Katze": page("Katze", "Eine Katze."),
-        "Tiger": page("Tiger", "Ein Tiger."),
-    }
-    db, _ = build(tmp_path, monkeypatch, slob, pages)
-    con = sqlite3.connect(db)
-    n_art = con.execute("SELECT count(*) FROM articles").fetchone()[0]
-    n_stage = con.execute("SELECT count(*) FROM fts_stage").fetchone()[0]
-    same = con.execute(
-        "SELECT count(*) FROM articles a JOIN fts_stage s ON s.rowid=a.rowid AND s.key=a.key"
-    ).fetchone()[0]
-    con.close()
-    assert n_stage == n_art and same == n_art
 
 
 def test_alias_records_the_redirect_surface_form(tmp_path, monkeypatch, slob):

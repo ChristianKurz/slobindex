@@ -111,9 +111,12 @@ def test_a_misnamed_part_fails_loudly():
         mc.language_of("corpus-part-01.db")
 
 
-def test_schema_filter_keeps_the_stage_but_skips_fts_shadows():
-    assert mc._keep_schema("CREATE TABLE fts_stage(rowid INTEGER PRIMARY KEY, key TEXT)")
-    assert not mc._keep_schema("CREATE TABLE 'fts_data'(id INTEGER PRIMARY KEY, block BLOB)")
+def test_schema_filter_keeps_fts_but_skips_its_shadow_tables():
+    # the virtual table must be kept: it is where the index is inserted after the merge
+    assert mc._keep_schema("CREATE VIRTUAL TABLE fts USING fts5(key, vol, bin, item, text, content='')")
+    assert mc._keep_schema("CREATE TABLE articles(key TEXT PRIMARY KEY)")
+    assert not mc._keep_schema("CREATE TABLE fts_data(id INTEGER PRIMARY KEY, block BLOB)")
+    assert not mc._keep_schema("CREATE TABLE 'fts_idx'(segid, term, pgno)")
     assert not mc._keep_schema("CREATE TABLE sqlite_sequence(name,seq)")
     assert mc._keep_schema("CREATE TABLE articles(key TEXT PRIMARY KEY)")
 
@@ -329,3 +332,42 @@ def test_a_complete_shard_set_merges(tmp_path, monkeypatch):
                  verbose=False, shard=(s - 1, 2), jobs=1)
     stats = mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
     assert stats["de"]["articles"] == stats["de"]["docs"]
+
+
+def test_every_merged_article_still_reads_its_own_text(two_parts, tmp_path):
+    """Regression: `seg` is per part, so an unshifted merge silently mixed the bodies.
+
+    Both parts start at segment 0, `INSERT OR IGNORE INTO md_seg` dropped the collision,
+    and the second part's articles then decoded the *first* part's bytes at their own
+    offset. The old test only checked `n_seg >= 1`, so it passed throughout.
+    """
+    from slobindex import segments
+
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    con = sqlite3.connect(str(out / "corpus-de.db"))
+    try:
+        rows = con.execute("SELECT key, seg, off, len FROM articles").fetchall()
+        assert len(rows) == 2
+        assert con.execute("SELECT count(*) FROM md_seg").fetchone()[0] == 2, \
+            "each part brought a segment; an unshifted merge collapses them"
+        for key, seg, off, ln in rows:
+            text = segments.read_article(con, seg, off, ln, cache={})
+            assert text.strip(), key
+            # the body of the article must mention its own subject
+            assert key.split()[0] in text or key in text, (key, text[:60])
+    finally:
+        con.close()
+
+
+def test_verification_rejects_a_lost_segment(two_parts, tmp_path):
+    """The exact symptom of an unshifted merge: parts brought more segments than survived."""
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    con = sqlite3.connect(str(out / "corpus-de.db"))
+    try:
+        mc.verify_one(con, "test", expected_segments=2)      # what the parts brought
+        with pytest.raises(BuildError, match="segments, but the parts brought 3"):
+            mc.verify_one(con, "test", expected_segments=3)
+    finally:
+        con.close()

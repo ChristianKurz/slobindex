@@ -22,18 +22,19 @@ import sys
 
 from ..errors import BuildError
 from ..schema import (
+    ARTICLES_SEL,
     DOCS_SEL,  # single source of truth
     check_version,
     stamp,
 )
 
 
-# sqlite internals and the FTS5 shadow tables; fts_stage is a normal table and must
-# survive, so the prefix test alone is not enough
+# sqlite internals and the FTS5 *shadow* tables (fts_data, fts_idx, ...). The virtual
+# table itself must be kept — that is where the index is inserted into after the merge.
 def _keep_schema(sql: str) -> bool:
     if sql.startswith("CREATE TABLE sqlite_") or sql.startswith("CREATE TABLE '"):
         return False
-    return not (sql.startswith("CREATE TABLE fts_") and "fts_stage" not in sql)
+    return not sql.startswith("CREATE TABLE fts_")
 
 
 def language_of(path: str) -> str:
@@ -107,6 +108,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     stats = {}
     for lang, files in sorted(groups.items()):
         _check_shard_set(files)
+        expected_segments = 0
         out = os.path.join(out_dir, "corpus-%s.db" % lang)
         con = sqlite3.connect(out)
         con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;")
@@ -151,15 +153,25 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                 " JOIN w.docs d ON d.id = e.dst"
                 " JOIN docs d2 ON d2.key = d.key"
             )
-            # fts_stage too: the FTS is built once, after the popularity reorder, so the
-            # staged text must survive until then. Its rowid is per-part local (it
-            # collides across parts), and the final rowid comes from `articles` anyway,
-            # so insert without it and let the merged file assign one.
-            for t in ("articles", "md_seg", "refs", "aliases", "dict", "meta"):
-                con.execute("INSERT OR IGNORE INTO %s SELECT * FROM w.%s" % (t, t))
+            # `seg` numbering is per part, like docs.id and edges were: every part starts
+            # at segment 0. Copying md_seg as-is therefore made the second part's segments
+            # collide with the first part's and be silently DROPPED, leaving its articles
+            # pointing at another part's bytes at their own offset — wrong article bodies,
+            # and an FTS built from them would index the wrong text. Shift this part's
+            # segments past everything already merged, and shift the articles with them.
+            expected_segments += con.execute(
+                "SELECT count(*) FROM w.md_seg").fetchone()[0]
+            shift = con.execute(
+                "SELECT coalesce(max(seg), -1) + 1 FROM md_seg").fetchone()[0]
+            con.execute("INSERT INTO md_seg(seg, data) SELECT seg+?, data FROM w.md_seg",
+                        (shift,))
             con.execute(
-                "INSERT OR REPLACE INTO fts_stage(key,vol,bin,item,text)"
-                " SELECT key,vol,bin,item,text FROM w.fts_stage")
+                "INSERT OR IGNORE INTO articles(%s)"
+                " SELECT key,slug,lang,vol,bin,item,seg+?,off,len,html_bytes,md_bytes,pop"
+                " FROM w.articles" % ARTICLES_SEL, (shift,))
+            for t in ("refs", "aliases", "dict", "meta"):
+                con.execute("INSERT OR IGNORE INTO %s SELECT * FROM w.%s" % (t, t))
+
             con.commit()
             con.execute("DETACH DATABASE w")
             # free the part as soon as it is in: 12 parts + the merged file + a temp
@@ -174,12 +186,21 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # or search silently joins to the wrong articles.
         _reorder_by_popularity(con)
         stamp(con)
-        con.execute(
-            "INSERT INTO fts(key,vol,bin,item,text,rowid)"
-            " SELECT s.key, s.vol, s.bin, s.item, s.text, a.rowid"
-            " FROM fts_stage s JOIN articles a ON a.key = s.key"
-        )
-        con.execute("DROP TABLE IF EXISTS fts_stage")
+        # A title that appears in two parts keeps one article row, which can leave the
+        # other part's segment with no articles at all. Drop those rather than ship bytes
+        # nothing points at (and so that every segment tiles exactly).
+        orphans = con.execute(
+            "DELETE FROM md_seg WHERE seg NOT IN (SELECT DISTINCT seg FROM articles)"
+        ).rowcount
+        expected_segments -= orphans    # these were never going to survive
+        if verbose and orphans:
+            print("%s: dropped %d segment(s) with no surviving article" % (lang, orphans),
+                  flush=True)
+        # The index is built HERE and nowhere else. Parts used to ship the first 1500
+        # characters of every article as plain text so the merge could index it; that was
+        # 35 % of every part (measured) and left 10 GB of dead pages to VACUUM away.
+        # Reading it back out of md_seg costs one decompression per segment.
+        built = _build_fts(con)
         con.commit()
         before = os.path.getsize(out)
         # VACUUM, because dropping fts_stage now leaves a LOT to reclaim: the staged text
@@ -192,7 +213,8 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         con.execute("VACUUM")
         con.commit()
         after = os.path.getsize(out)
-        stats[lang] = verify_one(con, os.path.basename(out))
+        stats[lang] = verify_one(con, os.path.basename(out), expected_segments)
+        stats[lang]["fts_rows"] = built
         stats[lang]["vacuum_saved_mb"] = round((before - after) / 1e6, 1)
         if verbose:
             st = stats[lang]
@@ -202,6 +224,48 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                      st["zst_bytes"] / 1e6, len(files), st["vacuum_saved_mb"]), flush=True)
         con.close()
     return stats
+
+
+def _build_fts(con, indexed=1500, batch=20_000):
+    """Build the contentless FTS from `md_seg`, one decompression per segment.
+
+    `fts.rowid` stays equal to `articles.rowid`; that is the only handle a contentless
+    FTS5 table gives, and it is why this runs *after* `_reorder_by_popularity`.
+    """
+    from .. import segments
+
+    cache = {}
+    inserted = 0
+    pending = []
+    for seg, data in con.execute("SELECT seg, data FROM md_seg ORDER BY seg"):
+        plain = segments.decompressor_for(con, None, cache).decompress(
+            data, max_output_size=64 << 20)
+        covered = 0
+        for key, off, ln, vol, b, i, rowid in con.execute(
+                "SELECT key, off, len, vol, bin, item, rowid FROM articles"
+                " WHERE seg=? ORDER BY off", (seg,)):
+            # the article ranges must tile the segment: no gaps, no overlap, nothing past
+            # the end. That is the exact statement of "these offsets belong to this
+            # segment", and it costs nothing here because the bytes are already in hand.
+            if off != covered:
+                raise BuildError(
+                    "seg %d: %r starts at %d, expected %d" % (seg, key, off, covered))
+            covered += ln
+            text = plain[off:off + ln].decode("utf-8", "replace")[:indexed]
+            pending.append((key, vol, b, i, text, rowid))
+            if len(pending) >= batch:
+                con.executemany(
+                    "INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,?)", pending)
+                inserted += len(pending)
+                pending = []
+        if covered != len(plain):
+            raise BuildError("seg %d: articles cover %d of %d bytes"
+                             % (seg, covered, len(plain)))
+    if pending:
+        con.executemany(
+            "INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,?)", pending)
+        inserted += len(pending)
+    return inserted
 
 
 def _reorder_by_popularity(con):
@@ -221,7 +285,7 @@ def _reorder_by_popularity(con):
     con.commit()
 
 
-def verify_one(con: sqlite3.Connection, name="corpus") -> dict:
+def verify_one(con: sqlite3.Connection, name="corpus", expected_segments=None) -> dict:
     """Structural invariants a merged corpus must satisfy."""
     n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
     d = con.execute("SELECT count(*) FROM docs").fetchone()[0]
@@ -241,6 +305,16 @@ def verify_one(con: sqlite3.Connection, name="corpus") -> dict:
     ).fetchone()[0]
     if orphans:
         problems.append("%d orphan edges" % orphans)
+    # Segment count. `seg` is per part, so a merge that forgets to shift it lets two
+    # parts' segments collide, `INSERT OR IGNORE` drops the duplicate, and the second
+    # part's articles then decode the first part's bytes at their own offset: bodies that
+    # look fine until you read them. Counting is the exact check — the offsets themselves
+    # are into the decompressed stream, which SQL cannot measure.
+    if expected_segments is not None:
+        got = con.execute("SELECT count(*) FROM md_seg").fetchone()[0]
+        if got != expected_segments:
+            problems.append("%d segments, but the parts brought %d"
+                            % (got, expected_segments))
     if problems:
         raise BuildError("%s: %s" % (name, "; ".join(problems)))
     return {"articles": n, "docs": d, "edges": e, "zst_bytes": zb}

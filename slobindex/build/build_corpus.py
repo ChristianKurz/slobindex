@@ -24,7 +24,7 @@ import time
 import zstandard as zstd
 
 from .. import slobread
-from ..schema import ARTICLES, DOCS, FTS_WITH_ROWID, SCHEMA, stamp
+from ..schema import ARTICLES, DOCS, SCHEMA, stamp
 from ..segments import SegmentWriter
 from ..text import fold
 from . import links
@@ -92,8 +92,6 @@ def _worker_db():
             "CREATE TABLE IF NOT EXISTS md_seg(seg INTEGER PRIMARY KEY, data BLOB NOT NULL);"
             "CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY, norm TEXT, vol TEXT,"
             " bin INT, item INT, lat REAL, lon REAL, slug TEXT);"
-            "CREATE TABLE IF NOT EXISTS stage(key TEXT PRIMARY KEY, vol TEXT, bin INT,"
-            " item INT, text TEXT);"
             "CREATE TABLE IF NOT EXISTS edges(src TEXT, dst TEXT);"
             "CREATE TABLE IF NOT EXISTS aliases(norm TEXT, key TEXT, src_key TEXT);"
         )
@@ -116,7 +114,7 @@ def _convert_chunk(chunk):
 
     slob = W["slob"]
     con = _worker_db()
-    batch = {"articles": [], "docs": [], "stage": [], "edges": [], "aliases": []}
+    batch = {"articles": [], "docs": [], "edges": [], "aliases": []}
 
     def flush():
         for t, rows in batch.items():
@@ -153,7 +151,6 @@ def _convert_chunk(chunk):
                                   0, 0, len(md.encode()), len(markup.encode()),
                                   len(md.encode()), W["popularity"].get(key, 0)))
         batch["docs"].append((key, fold(key), W["vol"], bin_index, item, lat, lon, slug))
-        batch["stage"].append((key, W["vol"], bin_index, item, _snippet_for_fts(md)))
         for t in links.link_targets(markup):
             if t != key:
                 batch["edges"].append((key, t))
@@ -439,9 +436,6 @@ def _merge_workers(con, scratch, vol, next_id, verbose):
                     " VALUES(?,?,?,?,?,?,?,?,?)", (did, key, norm, vol, b, i, lat, lon, slug))
         con.execute("INSERT OR REPLACE INTO refs(norm,key,vol,bin,item)"
                     " SELECT norm,key,vol,bin,item FROM w.docs")
-        for key, text in con.execute("SELECT key,text FROM w.stage").fetchall():
-            con.execute("INSERT OR REPLACE INTO fts_stage(key,vol,bin,item,text)"
-                        " VALUES(?,?,?,?,?)", (key, vol, 0, 0, text))
         edges.extend(con.execute("SELECT src,dst FROM w.edges").fetchall())
         # worker rows are (folded surface form, surface form, article key)
         for norm, surface, src_key in con.execute(
@@ -462,47 +456,10 @@ def _merge_workers(con, scratch, vol, next_id, verbose):
              if a in key2id and b in key2id and a != b}
     con.executemany("INSERT OR IGNORE INTO edges VALUES(?,?)", sorted(pairs))
 
-    # fts: one row per article, rowid taken from the article row it indexes
-    con.execute(
-        f"INSERT INTO {FTS_WITH_ROWID}"
-        " SELECT s.key,s.vol,s.bin,s.item,s.text,a.rowid"
-        " FROM fts_stage s JOIN articles a ON a.key = s.key")
-    # fts_stage is kept: the merge rebuilds the fts from it (a contentless fts cannot
-    # be copied), and merge_corpus drops it from the shipped file.
+    # No FTS and no staged text in a part: the index is built once, in the merge, from
+    # md_seg. Carrying the text here cost 35 % of every part and 10 GB of dead pages.
     con.commit()
     return len(key2id)
-
-
-def _flush(con, arts, refs, ftses, docs, edgelists):
-    """Write one batch, pairing each article with its FTS row by rowid.
-
-    A contentless FTS5 table stores no column values — `SELECT text FROM fts` is NULL —
-    so the rowid is the *only* link between an article and its terms. It must be
-    assigned explicitly here and preserved by the merge, otherwise search silently
-    returns nothing after a merge (verified: joining by the key column cannot work).
-    """
-    if arts:
-        # lastrowid from the insert itself: a SELECT rowid per article doubled the
-        # write cost of the whole pass (measured 12 articles/s on a real volume).
-        by_key = {}
-        for row in arts:
-            cur = con.execute(
-                f"INSERT OR REPLACE INTO {ARTICLES}"
-                " VALUES(?,?,?,?,?,?,?,?,?)", row)
-            by_key[row[0]] = cur.lastrowid
-        rows = [(by_key[k], k, v, b, i, t) for (k, v, b, i, t) in ftses if k in by_key]
-        con.executemany("INSERT INTO fts_stage(rowid,key,vol,bin,item,text) VALUES(?,?,?,?,?,?)", rows)
-        con.executemany("INSERT INTO fts(key,vol,bin,item,text,rowid) "
-                        "SELECT key,vol,bin,item,text,rowid FROM fts_stage WHERE rowid=?",
-                        [(r[0],) for r in rows])
-    if refs:
-        con.executemany("INSERT OR REPLACE INTO refs VALUES(?,?,?,?,?)", refs)
-    if docs:
-        con.executemany("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?,?,?,?,?)", docs)
-    for src, targets in edgelists:
-        con.executemany("INSERT OR IGNORE INTO edges VALUES(?,?)",
-                        [(src, d) for d in set(targets)])
-    con.commit()
 
 
 def main():
