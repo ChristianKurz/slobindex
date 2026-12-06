@@ -89,4 +89,4 @@ jobs:
       - name: Slow tests
         env:
           SLOB_DIR: ${{ runner.temp }}/slobs
-        run: uv run pytest -m slow -q
+        run: uv run pytest -m slow -q --timeout=1800

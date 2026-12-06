@@ -17,7 +17,7 @@ build = ["zstandard>=0.22", "beautifulsoup4>=4.12", "markdownify>=0.11", "lxml>=
 # what the viewer needs to render articles
 viewer = ["markdown>=3.5"]
 vectors = ["numpy"]
-dev = ["pytest>=8", "ruff>=0.6", "ty>=0.1", "pyyaml>=6"]
+dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "ty>=0.1", "pyyaml>=6"]
 all = ["slobindex[build,viewer,vectors,dev]"]
 
 [project.scripts]
@@ -86,7 +86,10 @@ minversion = "8.0"
 testpaths = ["tests"]
 # the suite must stay fast: no network, no multi-GB index, no slob downloads.
 # slow tests are excluded by default (they open a real .slob): `pytest -m slow` runs them
-addopts = "-q --strict-markers --durations=10 -m 'not slow and not realcorpus'"
+# --timeout: a hanging test must fail and name itself. The CI "fast suite" step once sat
+# for 20+ minutes with no output, and an in-progress job's log is not readable, so the
+# only way to learn which test hung was to guess.
+addopts = "-q --strict-markers --durations=10 --timeout=300 -m 'not slow and not realcorpus'"
 markers = [
   "slow: needs a real slob/index (skipped by default, run with -m slow)",
   "realcorpus: needs a built corpus in $SLOBINDEX_SMOKE_DB (CI builds one per run)",
