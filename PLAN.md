@@ -145,6 +145,40 @@ so the same Commons picture referenced from de and en is **one row**. The two ke
 differ by a `/thumb/` segment and a trailing size suffix, so the join needs a normalisation,
 not a redesign.
 
+### What an 8 GB store actually buys (measured)
+
+Sampled 79 real 330 px renditions from a corpus, then applied a policy — JPEG → q30
+progressive, PNG (diagrams, maps) → palette-64 — and measured:
+
+| | mean | median |
+|---|---|---|
+| 330 px as Wikimedia serves it | 37 KB | 20 KB |
+| after the policy | **9 KB** | 6 KB |
+
+Format mix matters: 38 JPEG (photographs, 10 KB after q30), 40 PNG (diagrams, 6 KB after
+palette), 1 GIF. PNG must not become JPEG — text and edges blur.
+
+**Wikimedia thumbnails are baseline, not progressive** (0 of 30 sampled JPEGs carried the
+flag). Recompression is cheap anyway, and for a different reason: they are encoded at high
+quality for their pixel count, so q30 at 330 px costs little visually. Ours can be written
+progressive (`progressive=True`) — same bytes, renders top-down while loading.
+
+Two facts fix the coverage arithmetic:
+
+- **75 % of articles reference at least one image** (482 of 646 in a real dewiki slice,
+  8.1 image references per article on average);
+- **the 986,000 most-read titles carry 94.0 % of all pageviews** (of 6.26 M titles,
+  587 M views).
+
+| budget | per image | images | of all articles | of image-bearing | read demand covered |
+|---|---|---|---|---|---|
+| 8 GB, 330 px as fetched | 37 KB | 225 k | 4.4 % | 5.8 % | ~80 % |
+| **8 GB, after the policy** | **9 KB** | **986 k** | **19 %** | **26 %** | **94 %** |
+
+So: **~19 % of articles get their lead image — and that is 94 % of what people actually
+read.** Without the recompression step the same 8 GB covers 4.4 %, which is the argument for
+doing it.
+
 ### Design
 
 1. **Select by byte budget, not by file count.** Image sizes differ by orders of magnitude,
