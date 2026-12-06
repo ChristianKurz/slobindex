@@ -120,6 +120,26 @@ Recorded because they were stated confidently and were wrong:
 
 ## Considered and rejected
 
+**Cache: one stage qualifies.** Wall-clock per stage, measured on builds #34/#39:
+
+| stage | wall | what would be cached | verdict |
+|---|---|---|---|
+| plan — pageviews | **13.0 min** | 64 MB extract (150 MB de+en) | **cached** — key `pageviews-v1-<month>-<langs>` |
+| fetch volumes ×3 | 1.0–2.3 min | 9.7 GB | no: fills a 10 GB free cache and would evict the row above |
+| shard build | 36–46 min | 2.5 GB per part, ~30 GB | no: real work, output far over quota |
+| shard artifact download | 3.1–3.9 min | the same 4.19 GB | no: it *is* the transfer |
+| merge | 50.9 min | 4.95 GB result | no: over quota, and it is the work |
+| smoke | 3.1–4.7 min | 500 articles | no: cheap already |
+| uv dependencies | ~1 min | wheel cache | already cached by `setup-uv` |
+
+The pageviews extract is the only stage whose cost is dominated by something immutable and
+small: a finished month's file never changes, the filter is deterministic, and 64 MB buys 13
+minutes. It is also the only one where the cache cannot be beaten by simply waiting.
+
+**The merge (50.9 min) is the next target, but it needs speed, not cache**: 38.5 min of it is
+the per-language merge — VACUUM plus building the FTS by decompressing 1.57 GB of segments
+and indexing 5.15 M x 1500 characters. Both are parallelisable CPU work.
+
 **Caching the `.slob` volumes between runs.** Measured, this is a bad trade on both axes.
 Fetching a 4.19 GB volume takes **1.0–2.3 min** from the mirror (it is fast), and the three
 volumes fetch *in parallel*, so a cache would save ~2 minutes of wall clock. Against that:
