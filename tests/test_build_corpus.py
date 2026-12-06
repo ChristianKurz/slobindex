@@ -308,3 +308,23 @@ def test_shards_are_contiguous_so_the_popular_head_is_shard_one(monkeypatch):
     slices = [chunks[i * step : (i + 1) * step] for i in range(n)]
     assert slices[0] == [0, 1, 2, 3], "shard 1 must be the contiguous most-popular block"
     assert [c for sl in slices for c in sl] == chunks, "shards must partition the chunks"
+
+
+def test_every_build_call_pins_jobs():
+    """A test that leaves `jobs` at its default hangs CI for 180 s instead of failing.
+
+    `build(jobs=0)` picks `os.cpu_count()` on Linux and 1 on Android, so an unpinned call
+    takes the mp.Pool path in CI only. Since Python 3.14 the Linux default start method is
+    `forkserver`, which does not inherit the monkeypatched FakeSlob, so the worker wedges.
+    Nothing in this file may depend on that default.
+    """
+    import pathlib
+    import re
+
+    here = pathlib.Path(__file__).parent
+    call = re.compile(r"bc\.build\((?:[^()]|\([^()]*(?:\([^()]*\))?[^()]*\))*\)")
+    unpinned = []
+    for name in ("test_build_corpus.py", "test_merge_corpus.py"):
+        src = (here / name).read_text(encoding="utf-8")
+        unpinned += [m.group(0)[:80] for m in call.finditer(src) if "jobs=" not in m.group(0)]
+    assert unpinned == [], "unpinned build() call: %s" % unpinned

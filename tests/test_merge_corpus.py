@@ -168,7 +168,7 @@ def test_merge_keeps_one_coherent_doc_per_title(tmp_path, monkeypatch):
     pages = {"Katze": page("Katze", "Eine Katze."), "Tiger": page("Tiger", "Ein Tiger.")}
     monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
     for vol in ("01", "02"):
-        bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), ["fake.slob"], "de", verbose=False)
+        bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), ["fake.slob"], "de", verbose=False, jobs=1)
 
     mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
     con = sqlite3.connect(str(tmp_path / "out" / "corpus-de.db"))
@@ -218,7 +218,7 @@ def test_merged_articles_are_ordered_by_popularity(tmp_path, monkeypatch):
     pop = {"Tiger": 5000, "Katze": 10}
     for vol in ("01", "02"):
         bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), ["fake.slob"],
-                 "de", verbose=False, popularity=pop)
+                 "de", verbose=False, popularity=pop, jobs=1)
     mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
     con = sqlite3.connect(str(tmp_path / "out" / "corpus-de.db"))
     order = [r[0] for r in con.execute("SELECT key FROM articles ORDER BY rowid")]
@@ -247,7 +247,7 @@ def test_search_still_works_after_the_popularity_reorder(tmp_path, monkeypatch):
         # a realistic volume name: lang_of_vol() derives the language from it
         src = tmp_path / ("dewiki-vol-%s.slob" % vol)
         bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), [str(src)],
-                 "de", verbose=False, popularity=pop)
+                 "de", verbose=False, popularity=pop, jobs=1)
 
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
@@ -316,7 +316,7 @@ def test_a_missing_shard_is_refused(tmp_path, monkeypatch):
     # volume 01 is sharded 3 ways, but only shards 1 and 3 are delivered
     for s in (1, 3):
         bc.build(str(tmp_path / ("corpus-part-de-vol01-s%d.db" % s)), ["fake.slob"], "de",
-                 verbose=False, shard=(s - 1, 3))
+                 verbose=False, shard=(s - 1, 3), jobs=1)
     with pytest.raises(BuildError, match="vol 01: shard.*2.*missing"):
         mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
 
@@ -326,6 +326,6 @@ def test_a_complete_shard_set_merges(tmp_path, monkeypatch):
     monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
     for s in (1, 2):
         bc.build(str(tmp_path / ("corpus-part-de-vol01-s%d.db" % s)), ["fake.slob"], "de",
-                 verbose=False, shard=(s - 1, 2))
+                 verbose=False, shard=(s - 1, 2), jobs=1)
     stats = mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
     assert stats["de"]["articles"] == stats["de"]["docs"]
