@@ -231,7 +231,7 @@ jobs:
           compression-level: 6
           if-no-files-found: error
 
-  # A ~12 MB corpus built from the most-viewed articles of one real volume. Two uses:
+  # A small corpus built from the most-viewed articles of one real volume. Two uses:
   # it is uploaded for local inspection, and the suite in tests/test_realcorpus.py runs
   # against it here, so every build exercises the whole path (segments, dictionary, FTS,
   # link graph, viewer) on data nobody hand-picked.
@@ -241,7 +241,7 @@ jobs:
   smoke:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -302,7 +302,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/smoke"
           db="$RUNNER_TEMP/smoke/de.db"
-          ARGS="--db $db --lang $LANG_CODE --jobs 1 --limit 2000"
+          # 500 is enough for the suite below and keeps the job to a couple of minutes;
+          # the most-viewed articles are also the longest, so they set the rate.
+          ARGS="--db $db --lang $LANG_CODE --jobs 1 --limit 500"
           views="$RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv"
           if [ "$POPULARITY" = "true" ] && [ -s "$views" ]; then
             ARGS="$ARGS --popularity $views"

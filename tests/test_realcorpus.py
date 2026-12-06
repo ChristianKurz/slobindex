@@ -3,7 +3,7 @@
 Skipped unless `SLOBINDEX_SMOKE_DB` points at a corpus, which CI sets to a `--limit`
 build made from the most-viewed articles of one real volume. Locally:
 
-    slobindex-build-corpus --db /tmp/smoke/de.db --lang de --jobs 1 --limit 2000 \\
+    slobindex-build-corpus --db /tmp/smoke/de.db --lang de --jobs 1 --limit 500 \\
         --popularity views-de.tsv /sdcard/wikipedia/dewiki20261101-vol-03.slob
     SLOBINDEX_SMOKE_DB=/tmp/smoke/de.db pytest -m realcorpus
 

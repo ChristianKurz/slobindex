@@ -144,7 +144,8 @@ slobindex-build-corpus --db /tmp/smoke/de.db --lang de --limit 400 --jobs 1 \
     /sdcard/wikipedia/dewiki20261101-vol-03.slob
 ```
 
-400 real articles compressed into 2.6 MB in ~30 s (plus one-off dictionary training), and
+500 real articles compressed into a few MB in well under a minute (plus one-off
+dictionary training), and
 every path works against it: solid segments, `core.search`, the viewer, `user_version`.
 This is the right way to test behaviour; the artifact probe is for checking a *CI
 artefact*'s shape.
