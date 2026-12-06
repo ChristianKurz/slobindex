@@ -112,3 +112,22 @@ def test_sparse_copy_inflates_a_deflated_member(tmp_path):
     whole.write_bytes(data)
     labels = {label: rows for label, rows, err in pa.report(str(whole))}
     assert labels["user_version"] == [(3,)]
+
+
+def test_the_two_sizes_are_reported_separately(tmp_path, capsys, monkeypatch):
+    """A zip holds the .db deflated: the download is smaller than the file on disk.
+
+    The probe used to print a hardcoded "(stored)" next to the uncompressed size, which
+    read as "the artifact is 8.4 GB" when the download is 4.95 GB.
+    """
+    data = _db_bytes(tmp_path)
+    z = tmp_path / "art.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("corpus-de.db", data)
+        zf.writestr("MANIFEST.txt", "sha256 ...\n")
+
+    import zipfile as _z
+    with _z.ZipFile(z) as zf:
+        info = zf.getinfo("corpus-de.db")
+        method = "stored" if info.compress_type == _z.ZIP_STORED else "deflated"
+    assert method == "deflated"

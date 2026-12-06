@@ -251,8 +251,15 @@ def main(argv=None):
     dest = os.path.join(tempfile.gettempdir(), "probe-" + os.path.basename(member))
     written, total = sparse_copy(zf, member, dest, a.prefix_mb << 20)
 
+    info = zf.getinfo(member)
+    method = "stored" if info.compress_type == zipfile.ZIP_STORED else "deflated"
     print("artifact %s: %.1f MB zip, %d member(s)" % (name, size / 1e6, len(members)))
-    print("member   %s: %.1f MB (stored)" % (member, total / 1e6))
+    # The two numbers people confuse: the download is the zip, the file on disk is the
+    # uncompressed member. CI deflates it, so quoting one without the other is misleading.
+    print("member   %s: %.1f MB on disk (%s, %.2fx) -> %.1f MB download"
+          % (member, total / 1e6, method,
+             info.file_size / info.compress_size if info.compress_size else 0,
+             info.compress_size / 1e6))
     print("prefix   %.1f MB fetched in %d range requests" % (written / 1e6, rf.calls))
     print()
     for label, rows, err in report(dest):

@@ -5,9 +5,16 @@ articles as markdown, a full-text index, the link graph and coordinates; a warm 
 serves queries to a local model (or anything else) with no network at runtime.
 
 Built for and measured on Android: a German corpus of **5,147,202** articles is **8.44 GB
-on disk**, compresses to a **4.95 GB** download, and a segment of 1000 articles decompresses
-in ~4 ms. The markdown itself is only 1.57 GB of that; the rest is the full-text index, the
+on disk**, ships as a **4.95 GB** download, and a segment of 1000 articles decompresses in
+~4 ms. The markdown itself is only 1.57 GB of that; the rest is the full-text index, the
 link graph (32.1 M edges) and the title tables that make a lookup one indexed query.
+
+Two sizes, and both are real:
+
+| | | |
+|---|---|---|
+| **4.95 GB** | the artifact you download — the ZIP, with the database deflated 1.70x | one `gh run download`, or Git LFS |
+| **8.44 GB** | the file after unzipping, `page_count × page_size` — what sits on disk | what the reader opens |
 
 ## Two inputs, one of them production
 
