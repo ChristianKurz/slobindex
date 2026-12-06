@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Locate and download the corpus artifact
         env:
@@ -87,7 +87,7 @@ jobs:
           cat MANIFEST.txt
 
       - name: Upload images.db
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: images-${{ inputs.lang }}
           path: |

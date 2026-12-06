@@ -33,15 +33,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
 
       - name: Download the volume corpora
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: corpus-part-*
           path: ${{ runner.temp }}/parts
@@ -73,7 +73,7 @@ jobs:
           ls -la
 
       - name: Upload the corpus
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.out_name }}
           path: |

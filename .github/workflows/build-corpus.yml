@@ -62,8 +62,8 @@ jobs:
       # every matrix job is skipped with an unresolved name (no error, no jobs)
       volumes: ${{ steps.m.outputs.volumes }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.12"   # no GitHub API lookup
       - name: Install the package
@@ -151,7 +151,7 @@ jobs:
 
       - name: Upload pageviews
         if: ${{ inputs.popularity != 'false' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pageviews-${{ inputs.lang || 'both' }}
           path: ${{ runner.temp }}/views-*.tsv
@@ -174,9 +174,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.volumes) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           version: "0.13.12"
@@ -199,7 +199,7 @@ jobs:
           ls -la "$RUNNER_TEMP/slobs"
 
       - name: Upload the slob
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
           path: ${{ runner.temp }}/slobs/*.slob
@@ -217,9 +217,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
@@ -245,7 +245,7 @@ jobs:
           fi
 
       - name: Download the volume
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
           path: ${{ runner.temp }}/slobs
@@ -262,7 +262,7 @@ jobs:
 
       - name: Download pageviews
         if: ${{ inputs.popularity != 'false' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: pageviews-${{ inputs.lang || 'both' }}
           path: ${{ runner.temp }}/pageviews
@@ -304,7 +304,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/slobs" || true
 
       - name: Upload the volume corpus
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: corpus-part-${{ matrix.lang }}-vol${{ matrix.vol }}-s${{ matrix.shard }}
           path: ${{ runner.temp }}/corpus-part-${{ matrix.lang }}-vol${{ matrix.vol }}-s${{ matrix.shard }}.db
@@ -326,9 +326,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
@@ -372,7 +372,7 @@ jobs:
 
       - name: Download pageviews
         if: ${{ inputs.popularity != 'false' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: pageviews-${{ inputs.lang || 'both' }}
           path: ${{ runner.temp }}/pageviews
@@ -409,7 +409,7 @@ jobs:
         run: uv run pytest -m realcorpus -v
 
       - name: Upload the smoke corpus
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smoke-corpus-${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
           path: |
@@ -425,15 +425,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
 
       - name: Download the volume corpora
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: corpus-part-*
           path: ${{ runner.temp }}/parts
@@ -469,7 +469,7 @@ jobs:
       # of the corpus and changes only on a rebuild, the markdown is the small half and is
       # refreshed with every dump. One artifact would force an update to re-download both.
       - name: Upload the index
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: corpus-${{ inputs.lang || 'both' }}-index
           path: |
@@ -482,7 +482,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the text
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: corpus-${{ inputs.lang || 'both' }}-text
           path: |
