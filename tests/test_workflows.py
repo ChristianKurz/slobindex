@@ -278,3 +278,29 @@ def test_the_image_measurement_lives_in_a_lintable_file():
     tool = ROOT / "tools/measure_images.py"
     assert tool.exists()
     ast.parse(tool.read_text())     # parses, and ruff covers the rest
+
+
+def test_a_workflow_that_runs_a_builder_installs_the_build_extra():
+    """`uv run` builds a bare venv: no zstandard, no lxml, no markdownify.
+
+    Merge run #3 downloaded 15.5 GB of parts, merged for 40 minutes, and then died in
+    `_build_fts` on `ModuleNotFoundError: No module named 'zstandard'` — because merge-corpus.yml
+    never synced the extras that build-corpus.yml syncs. The dependency has to be installed *and*
+    the failure has to happen before any work: merge_corpus imports `segments` at module scope.
+    """
+    for path in WORKFLOWS:
+        text = (ROOT / ".github/workflows" / os.path.basename(path)).read_text()
+        if "uv run python -m slobindex.build" not in text:
+            continue
+        assert "uv sync" in text, "%s runs a builder but never syncs deps" % path
+        assert "--extra build" in text or "--extra all" in text, (
+            "%s runs a builder without the build extra" % path)
+
+
+def test_the_merge_fails_fast_when_zstandard_is_missing():
+    """The import must be at module scope so a bare venv fails in seconds, not mid-merge."""
+    import ast
+
+    tree = ast.parse((ROOT / "slobindex/build/merge_corpus.py").read_text())
+    top = {n.names[0].name.split(".")[0] for n in tree.body if isinstance(n, ast.ImportFrom)}
+    assert "segments" in top, "merge_corpus imports segments lazily again"

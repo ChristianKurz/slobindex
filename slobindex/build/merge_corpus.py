@@ -20,7 +20,8 @@ import sqlite3
 import subprocess
 import sys
 
-from ..errors import BuildError
+from .. import segments  # needs zstandard; imported here so a missing dependency
+from ..errors import BuildError  # fails at startup rather than mid-merge
 from ..schema import (
     ARTICLES_SEL,
     DOCS_SEL,  # single source of truth
@@ -321,8 +322,6 @@ def _build_fts(con, indexed=1500, batch=20_000):
     layout, so rebuilding the text would silently break search — the failure mode that has
     already bitten the viewer and `hints` twice.
     """
-    from .. import segments
-
     cache = {}
     inserted = 0
     pending = []

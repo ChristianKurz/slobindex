@@ -40,6 +40,12 @@ jobs:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
 
+      # The builder needs zstandard (it decompresses md_seg to build the FTS). Without this,
+      # `uv run` builds a bare venv and the missing module only surfaces ~40 minutes in,
+      # after the parts have been copied — which is exactly what happened on run #3.
+      - name: Install the build extras
+        run: uv sync --locked --extra build
+
       - name: Download the volume corpora
         uses: actions/download-artifact@v8
         with:
