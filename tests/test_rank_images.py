@@ -1,0 +1,89 @@
+"""Ranking decides which ~19 % of images the store ships, so the ordering rules are tested.
+
+score = views(article) * decay(position) — the lead image of a popular article must beat the
+second image of the same article, which must beat the lead image of an unread one.
+"""
+
+import pytest
+
+from slobindex.build.rank_images import decay, estimate_bytes, load_views, rank
+from tests.fixtures import make_split_index
+
+IMG = "https://upload.wikimedia.org/wikipedia/commons/%s/%s/%s"
+
+
+def _corpus(tmp_path, rows):
+    path = str(tmp_path / "corpus-de.db")
+    make_split_index(path, rows=rows)
+    return path
+
+
+def _views(tmp_path, pairs):
+    path = tmp_path / "views.tsv"
+    path.write_text("".join("%s\t%d\n" % p for p in pairs), encoding="utf-8")
+    return load_views(str(path))
+
+
+ROWS = [
+    ("Bauhaus", "v", 1, 1,
+     "![Lead](%s)\nbody\n![Body](%s)" % (IMG % ("a", "aa", "Lead.jpg"),
+                                         IMG % ("b", "bb", "Body.jpg"))),
+    ("Winzling", "v", 1, 2, "![Only](%s)" % (IMG % ("c", "cc", "Only.png"),)),
+]
+
+
+def test_lead_image_outranks_a_body_image_of_the_same_article(tmp_path):
+    ranked = rank(_corpus(tmp_path, ROWS), _views(tmp_path, [("Bauhaus", 1000)]))
+    assert [r[3].rsplit("/", 1)[1] for r in ranked] == ["Lead.jpg", "Body.jpg"]
+    assert ranked[0][0] == pytest.approx(1000.0)
+    assert ranked[1][0] == pytest.approx(500.0)
+
+
+def test_a_popular_article_beats_an_unread_one(tmp_path):
+    ranked = rank(_corpus(tmp_path, ROWS), _views(tmp_path, [("Bauhaus", 3), ("Winzling", 900)]))
+    assert ranked[0][3].endswith("Only.png")
+
+
+def test_an_article_without_views_contributes_nothing(tmp_path):
+    """Pageviews are the demand signal; an article missing from the file is unknown demand,
+    and inventing a default would swamp the ranking with unread stubs."""
+    ranked = rank(_corpus(tmp_path, ROWS), _views(tmp_path, [("Bauhaus", 10)]))
+    assert all("Only.png" not in r[3] for r in ranked)
+
+
+def test_an_image_reused_by_several_articles_keeps_its_best_score(tmp_path):
+    shared = IMG % ("s", "ss", "Shared.jpg")
+    rows = [("Kleines", "v", 1, 1, "![A](%s)" % shared),
+            ("Grosses", "v", 1, 2, "![B](%s)" % shared)]
+    ranked = rank(_corpus(tmp_path, rows), _views(tmp_path, [("Kleines", 5), ("Grosses", 700)]))
+    assert len(ranked) == 1                     # one key, stored once
+    assert ranked[0][0] == pytest.approx(700.0)
+
+
+def test_images_are_counted_at_their_first_position_only(tmp_path):
+    """An image that appears twice in one article must not also earn a second, decayed entry."""
+    dup = IMG % ("d", "dd", "Dup.jpg")
+    rows = [("Artikel", "v", 1, 1, "![1](%s)\n![2](%s)" % (dup, dup))]
+    ranked = rank(_corpus(tmp_path, rows), _views(tmp_path, [("Artikel", 100)]))
+    assert len(ranked) == 1
+    assert ranked[0][2] == 0                    # position 0, not 1
+
+
+@pytest.mark.parametrize("curve,second", [("lead", 0.5), ("flat", 1.0), ("lead-only", 0.0)])
+def test_the_decay_curve_is_explicit(curve, second):
+    assert decay(0, curve) == 1.0
+    assert decay(1, curve) == pytest.approx(second)
+
+
+def test_estimate_prefers_a_measured_size_over_the_policy_constant():
+    url = IMG % ("e", "ee", "Known.jpg")
+    assert estimate_bytes(url, {}) == 9216                       # policy: q30 JPEG at 330px
+    assert estimate_bytes(url, {"commons/e/ee/Known.jpg": 4321}) == 4321
+    assert estimate_bytes(IMG % ("f", "ff", "Pic.png"), {}) == 6144   # PNG stays PNG
+
+
+def test_views_parser_ignores_junk_and_normalises_titles(tmp_path):
+    path = tmp_path / "v.tsv"
+    path.write_text("Bauhaus\t12\nbroken line\nLeer\t\nTiger\t9\n", encoding="utf-8")
+    views = load_views(str(path))
+    assert views == {"bauhaus": 12, "tiger": 9}
