@@ -109,36 +109,77 @@ per-feature detail stays in the `## N.` sections below.
 - **The current build artifact sizes already work for download** — treat artifacts as a
   transient handoff, never the release store.
 
-## Status (2026-12-06)
+## Status and plan (2026-12-06)
 
-| # | thing | state |
+**Where it stands.** A de corpus of 5,147,202 articles: 8.44 GB on disk, 4.95 GB as the
+current artifact, 4 ms per segment, queried from disk with ~40 MB RSS. Not yet shippable,
+because the last build's markdown may be corrupt — see step 1.
+
+| | |
+|---|---|
+| done | solid segments, popularity ordering that actually works, viewer reading the current schema, schema versioning, smoke corpus, artifact 34.7 → 4.95 GB, 4 pandoc bugs isolated (2 fixed upstream), 211 tests |
+| done | parts carry no staged text; the merge builds the index from `md_seg` |
+| done | merge shifts `seg` per part (it did not, see below) + two invariants that would have caught it |
+| now | **build #35** validates the merge fix at full scale |
+| next | split index from text, then `.db.zst`, then en |
+
+**The bug that reorders the plan.** Every part numbered its solid segments from 0 and the
+merge copied them unshifted, so the second part's segments were dropped and its articles
+decoded another part's bytes. Two real 60-article shards reproduced it: 120 articles, one
+segment, wrong bodies. The fix is in; what is not yet known is whether earlier builds were
+hit. #35 answers that, because the merged segment count must now equal what the parts
+brought or the merge fails.
+
+### 1. Validate the merge (build #35) — in flight
+
+Green merge, artifact ~5 GB, both new invariants passing (segment count, and article ranges
+tiling each segment). If it fails, the invariant says exactly which part and which segment.
+
+### 2. Split index from text (~1–2 days)
+
+`merge_corpus` writes two files instead of one:
+
+| file | holds | de |
 |---|---|---|
-| — | solid segments + global popularity order | **done**, verified on real parts |
-| — | artifact size: 34.7 GB → **4.95 GB** (duplication + 10 GB freelist + deflate) | **done** |
-| — | popularity ordering actually works (pageviews parser was dropping every row) | **done**, 6.26 M titles |
-| — | viewer reads the current schema (it could not) | **done** |
-| — | schema versioning (`PRAGMA user_version`), merger + viewer refuse stale files | **done** |
-| — | smoke corpus of the 500 most-viewed articles, tested every build | **done** |
-| — | four pandoc bugs isolated, 4 filed 2 fixed upstream; article loss 2 → 0 | **done** |
-| — | code review ×2: 3 stale-schema bugs, dead code, CI hygiene | **done** |
-| 1 | full-scale `de` merge on CI | **exit pending** build #34's merge |
-| 3 | chunked distribution (standalone chunks + spine) | **next**, design recorded below |
-| 4 | Git LFS distribution | not started |
-| 5 | Wikidata infoboxes + coordinates | not started |
-| 6 | dated chunk versions | not started |
+| `corpus-<lang>-index.db` | `refs`, `aliases`, `docs`, `edges`, `fts`, `meta`, `dict` | 6.87 GB raw |
+| `corpus-<lang>-text.db` | `articles(key, seg, off, len)`, `md_seg` | 1.57 GB, already zstd |
 
-Numbers this rests on (build #34, de, dump 20261101 — from the merge job's own output):
-**5,147,202 articles == docs**, **32,104,829 edges**, **1,566 MB of solid-segment zstd**,
-**8.44 GB** on disk (**1,640 bytes/article**), **4.95 GB** artifact, **10,064 MB reclaimed
-by VACUUM**, 6,257,954 popularity titles, 209 unit tests + 7 real-corpus tests.
+One schema change is required: **key the FTS by `docs.id`, not `articles.rowid`** — the
+rowid is a storage position, so today any rebuild of the text silently breaks search (the
+coupling that already bit the viewer and `hints`). Then the reader opens the index for
+search and the text for content, and the two can be updated separately.
 
-An earlier note here said 1,135,600 articles because it summed `meta.complete:<vol>` — but
-every shard overwrote that key with its own count, so the sum was one shard's total. Fixed:
-a shard now writes only `shard:<vol>:<i>/<n>`, and the merger requires the whole set.
+The prototype works: an index built from one layout drove correct reads into a text file
+re-segmented in a different order at different offsets. Monthly updates then cost 1.57 GB
+and rebuild nothing. Terms and links from the index's own dump go stale — drift, not
+corruption — so both files record their dump date in `meta` and the reader reports a
+mismatch instead of quietly mixing vintages.
+
+### 3. Ship `.db.zst` (~half a day)
+
+Text stored as-is (a second compression pass gains 1.18x for minutes of CPU — not worth
+it); index compressed once at 4.59x. Download ~3.1 GB. The user decompresses the index
+once (~30 s, 989 MB/s) and queries with stock SQLite. No VFS, no page frames, no chunks:
+measured, keeping the index queryable-compressed would need a native extension *and* 1.8 GB
+more download to save 3.7 GB of flash.
+
+### 4. en (~1 day of CI work)
+
+7 volumes / 27.1 GB of slobs, 7.27 M wiki articles, ~11.8 M corpus entries, ~20 GB on disk,
+~8 GB download. Needs ~49 shards instead of 12, and the merge disk budget is what makes
+removing the staged text mandatory rather than optional. Then measure and decide the one
+big lever: indexing 800 chars instead of 1500 removes 31 % of the file (6 GB on en).
+
+### Later, unchanged
+
+- Git LFS for the two files.
+- Wikidata `P625` coordinates and one generic infobox (the corpus already carries
+  `docs.lat/lon` from the rendered HTML, so this is enrichment).
+- Dated versions: with no chunks, a version is just a pair of dated files.
 
 ## Phases
 
-### Phase 1 — stabilise what exists (no new architecture) — essentially done
+### Reference: Phase 1 (superseded by step 1 above)
 
 1. Re-run `de` and confirm the merge (`docs == articles`) and the solid-segment read path
    at full scale.
@@ -413,7 +454,7 @@ Conclusions, so nobody re-runs this:
 - Level-19 compression costs ~35 MB of working memory on a 30 MB segment, so 4 workers
   stay well under the phone's budget.
 
-### Phase 3 — split index from text; no chunks (decided, prototyped)
+### Reference: the index/text split in full (step 2 above)
 
 **Chunks are dropped.** The markdown is the small half (1.57 GB of 8.44 GB for de) and it
 is already zstd; re-downloading all of it is cheaper than the chunk machinery, the
@@ -470,19 +511,19 @@ Longer measurements belong in CI, not on the phone: recall at 800 vs 1500 indexe
 characters, and the compression effect of segment order at full scale (2.7 % on 300
 articles, so probably not worth changing).
 
-### Phase 4 — distribution
+### Reference: distribution
 
 9. Wire Git LFS for `*.db` in the repo; a `publish` job pushes the assembled corpus.
    - **Exit:** a fresh `git lfs pull` reproduces the corpus; sha256 matches the manifest.
 
-### Phase 5 — Wikidata and infobox (needs `page_id`)
+### Reference: Wikidata and infobox
 
 10. `page_props` -> QID join; `wikidata.db` from `latest-truthy` with the six filters in
     FUTURE.md #6; generic infobox renderer. Backfill coordinates from `P625` (the thing pandoc
     drops and Wikidata owns).
     - **Exit:** the coords we deliberately lost in Phase 2 are restored from Wikidata.
 
-### Phase 6 — dated chunk versions (partial updates)
+### Reference: dated versions
 
 11. Immutable `v1-poprank-<date>` chunks, newest-first attach with fallback,
     `status`/`versions`/safe-to-delete (library-wide `page_id` containment).
@@ -492,29 +533,15 @@ articles, so probably not worth changing).
 ### Backlog (anytime)
 - vectors in CI; vector hash cache; inbound-link popularity fallback.
 
-## Sequence and dependencies
+## Cost (rough)
 
-```
-1 (stabilise) ──> 3 (chunks) ──> 4 (dist) ──> 5 (wikidata) ──> 6 (versions)
-                        │                                        ▲
-                        └──────────── spine + chunk ids ─────────┘
-     2 (pandoc/dump) — shelved spike, not on the path
-```
+| step | effort |
+|---|---|
+| 1 validate the merge | in flight |
+| 2 split index from text | 1–2 d |
+| 3 ship `.db.zst` | 0.5 d |
+| 4 en | ~1 d of CI work |
+| later: LFS, Wikidata, dated versions | 5–7 d |
 
-Phase 3 keeps the volume-major build and adds the chunking step after the merge, because a
-chunk-major build would need every volume's slob in every job (13 GB × 12 jobs against
-92 GB of runner disk). Phase 6 needs the chunk identity Phase 3 introduces, and Phase 5
-needs `page_id` — which the dump reader provides, or the pageviews file already carries.
-
-## Cost (rough, revised)
-
-| phase | effort | note |
-|---|---|---|
-| 1 | done | the merge is the last unverified step |
-| 3 | 2–3 d | re-segmenting + spine + reader plumbing |
-| 4 | 0.5 d | LFS wiring |
-| 5 | 3–4 d | Wikidata joins, one generic infobox |
-| 6 | 2–3 d | dated sets on top of chunk ids |
-
-Phase 2 is a spike: it cost 2–3 d and its value is the four upstream bug reports and the
-measured ceiling, not a build path.
+The pandoc/dump spike cost 2–3 d and its value turned out to be four upstream bug reports
+and a measured ceiling, not a build path.
