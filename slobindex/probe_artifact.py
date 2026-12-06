@@ -215,7 +215,7 @@ def report(db_path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="slobindex-probe-artifact")
-    ap.add_argument("--repo", default="ChristianKurz/test")
+    ap.add_argument("--repo", default="ChristianKurz/slobindex")
     ap.add_argument("--run", type=int, required=True)
     ap.add_argument("--name", default=None, help="artifact name (default: the smallest)")
     ap.add_argument("--prefix-mb", type=int, default=16)

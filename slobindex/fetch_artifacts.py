@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download and verify CI artifacts for ChristianKurz/test (build-links runs).
+"""Download and verify CI artifacts for ChristianKurz/slobindex.
 
   python3 fetch_artifacts.py --list
   python3 fetch_artifacts.py --run 3            # all artifacts of one run
@@ -27,7 +27,7 @@ from .errors import FetchError
 from .text import human
 
 API = "https://api.github.com"
-REPO = "ChristianKurz/test"
+REPO = "ChristianKurz/slobindex"
 
 
 def token(arg):

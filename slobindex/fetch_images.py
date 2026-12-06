@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS images(
 );
 CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT);
 """
-UA = "wikipedia-offline/1.0 (+https://github.com/ChristianKurz/test)"
+UA = "slobindex/1.0 (+https://github.com/ChristianKurz/slobindex)"
 
 # A Wikimedia thumbnail URL looks like
 #   http://thumb.wikimedia.org/wikipedia/commons/thumb/e/ea/Name.svg/330px-Name.svg.png?utm_source=…
