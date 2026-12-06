@@ -51,6 +51,50 @@ def language_of(path: str) -> str:
     return m.group(1)
 
 
+_VOL_RE = re.compile(r"corpus-part-[a-z]{2}-vol(\d+)(?:-s(\d+))?\.db$")
+
+
+def _check_shard_set(files):
+    """Every shard of every volume must be present.
+
+    The build writes `shard:<vol>:<i>/<n>` into meta. A missing shard still merges into a
+    file that passes `doc == articles`, so nothing else would notice that a slice of the
+    corpus is absent — which is exactly the failure this guards.
+    """
+    seen: dict[str, dict[int, int]] = {}
+    for f in files:
+        m = _VOL_RE.search(os.path.basename(f))
+        if not m:
+            raise BuildError("unexpected part name %r" % os.path.basename(f))
+        vol, idx = m.group(1), int(m.group(2) or 1)
+        con = sqlite3.connect("file:%s?mode=ro" % f, uri=True)
+        try:
+            rows = con.execute(
+                "SELECT name FROM meta WHERE name LIKE 'shard:%'").fetchall()
+        finally:
+            con.close()
+        total = None
+        for (name,) in rows:
+            _tag, _vol, spec = name.split(":", 2)
+            i, n = (int(x) for x in spec.split("/"))
+            if i == idx:
+                total = n
+        if total is None:
+            raise BuildError("%s: no shard marker in meta (built by an older pipeline?)"
+                             % os.path.basename(f))
+        seen.setdefault(vol, {})[idx] = total
+    for vol, shards in sorted(seen.items()):
+        totals = set(shards.values())
+        if len(totals) != 1:
+            raise BuildError("vol %s: shards disagree about the total: %s" % (vol, totals))
+        total = totals.pop()
+        missing = sorted(set(range(1, total + 1)) - set(shards))
+        if missing:
+            raise BuildError(
+                "vol %s: shard(s) %s of %d missing — refusing to merge an incomplete "
+                "corpus" % (vol, missing, total))
+
+
 def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     """Concatenate the volume corpora per language. Returns {lang: stats}."""
     os.makedirs(out_dir, exist_ok=True)
@@ -62,6 +106,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
 
     stats = {}
     for lang, files in sorted(groups.items()):
+        _check_shard_set(files)
         out = os.path.join(out_dir, "corpus-%s.db" % lang)
         con = sqlite3.connect(out)
         con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;")

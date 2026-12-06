@@ -398,6 +398,15 @@ def _build_volume(con, cctx, slob_path, lang, next_id, limit, verbose, scratch,
         n = _merge_workers(con, scratch, vol, next_id, verbose)
 
     con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("complete:" + vol, str(n)))
+    if shard:
+        # Recorded so the merger can prove it received every shard. Without this a
+        # missing shard produces a corpus that still satisfies "docs == articles" and
+        # silently lacks a slice of articles.
+        i, ns = shard
+        con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",
+                    ("shard:%s:%d/%d" % (vol, i + 1, ns), str(n)))
+    else:
+        con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("shard:%s:1/1" % vol, str(n)))
     con.commit()
     if verbose:
         print("volume %s: %d articles in %.0fs" % (vol, n, time.time() - t0), flush=True)

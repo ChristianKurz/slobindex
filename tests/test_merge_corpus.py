@@ -304,3 +304,28 @@ def test_decompressor_cache_still_uses_language_when_known(tmp_path):
     segments.decompressor_for(c, "de", cache)
     assert list(cache) == ["de"], cache
     c.close()
+
+
+# --------------------------------------------------- an incomplete shard set is refused
+# A missing shard merges into a file that still satisfies "docs == articles", so this is
+# the only check that notices a slice of the corpus is absent.
+
+def test_a_missing_shard_is_refused(tmp_path, monkeypatch):
+    pages = {"Katze": page("Katze", "Eine Katze."), "Tiger": page("Tiger", "Ein Tiger.")}
+    monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
+    # volume 01 is sharded 3 ways, but only shards 1 and 3 are delivered
+    for s in (1, 3):
+        bc.build(str(tmp_path / ("corpus-part-de-vol01-s%d.db" % s)), ["fake.slob"], "de",
+                 verbose=False, shard=(s - 1, 3))
+    with pytest.raises(BuildError, match="vol 01: shard.*2.*missing"):
+        mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
+
+
+def test_a_complete_shard_set_merges(tmp_path, monkeypatch):
+    pages = {"Katze": page("Katze", "Eine Katze."), "Tiger": page("Tiger", "Ein Tiger.")}
+    monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
+    for s in (1, 2):
+        bc.build(str(tmp_path / ("corpus-part-de-vol01-s%d.db" % s)), ["fake.slob"], "de",
+                 verbose=False, shard=(s - 1, 2))
+    stats = mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
+    assert stats["de"]["articles"] == stats["de"]["docs"]
