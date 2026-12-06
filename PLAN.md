@@ -79,9 +79,17 @@ per-feature detail stays in the `## N.` sections below.
   line after a table caption (`|`+ … blank … `| x`) aborts the whole document, on 3.14 *and*
   on the nightly. Real source, not synthetic: dewiki's *Body-Mass-Index* has that shape.
   Fixed locally by `_collapse_blank_lines_in_tables`, which is semantically free (a blank
-  line means nothing inside a table). Slice result: 3 failures → 2, and the remaining two
-  are the `=`-in-cell cases that only the nightly has fixed, so the nightly should now be
-  646/646.
+  line means nothing inside a table).
+
+- **Article loss measured, 646-article dewiki slice:**
+
+  | pandoc | failures | remaining cause |
+  |---|---|---|
+  | 3.14 release | **2** | `=`-in-cell (#12191, fixed on main only) |
+  | 3.14-nightly-2026-12-06 | **0** | — |
+
+  A weekly `pandoc-nightly` job checks this and annotates the workaround to remove when an
+  upstream fix lands.
 - **Third issue filed:** [#12193](https://github.com/jgm/pandoc/issues/12193) — a template
   on its own line inside a `{|` table (`{{Periodisches System/Element}}`) aborts the whole
   document with `unexpected '{'`. Still open; `repair()` drops those rows meanwhile, which
