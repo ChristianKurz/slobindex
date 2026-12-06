@@ -91,8 +91,9 @@ byte identical output.
 
 **Pageviews come from one pass with parallel decompression.** The monthly file is a single
 bz2 stream (one `BZh` header in 8 MB), so mid-stream init is impossible and binary search is
-out; `pbzip2` on ~1 MB blocks decompresses it in parallel instead. Decompression is the
-entire 13.5-minute stage. Row parsing was also O(n²) — `buf.split(b"\n", 1)` per line copied
+out; `pbzip2` on ~1 MB blocks decompresses it in parallel instead. The 13-minute stage is
+**download**-bound (~5.4 MB/s from dumps.wikimedia.org, 3.86 GB), not decompression-bound —
+an earlier version of this note said the opposite from a figure measured on a phone. Row parsing was also O(n²) — `buf.split(b"\n", 1)` per line copied
 the remaining buffer 339 s for 11 MB of rows, against 0.14 s when the chunk is split once.
 
 ## Corrected claims
