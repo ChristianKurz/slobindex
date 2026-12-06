@@ -88,9 +88,16 @@ jobs:
           lang_in = os.environ.get("LANG_IN", "both")
           dump = os.environ.get("DUMP", "20261101")
           vols_in = (os.environ.get("VOLS") or "").strip()
-          # Articles per job: the measured build rate gives ~250k in 420 min, so a
-          # volume is split into ceil(articles / 250k) shards.
-          ARTICLES_PER_JOB = 250_000
+          # Articles per job. Sized from the MEASURED build rate (~290 art/s with 4 workers,
+          # i.e. 622k articles in 36 min) against a 6-hour job limit — not from the old
+          # 45 art/s, which is where 250k came from and why de needed 21 shards.
+          #
+          # The number that matters is SHARDS, not job speed: jobs beyond the concurrency
+          # limit queue in waves, so wall clock is (waves x shard time). At 600k:
+          #   de   5.1 M ->  9 shards, one wave (33 min)
+          #   en  ~11.8 M -> 20 shards, one wave (34 min), and 84 GB of artifact transfer
+          #                   instead of 201 GB at 48 shards.
+          ARTICLES_PER_JOB = 600_000
           langs = ["de", "en"] if lang_in == "both" else [lang_in]
           rows = []
           for lang in langs:

@@ -145,6 +145,20 @@ minutes. It is also the only one where the cache cannot be beaten by simply wait
 the per-language merge — VACUUM plus building the FTS by decompressing 1.57 GB of segments
 and indexing 5.15 M x 1500 characters. Both are parallelisable CPU work.
 
+**Sharding by volume, and why not to change it.** Measured: the volumes duplicate **0.7 %**
+of titles (38,095 of 5,185,297), so building by volume wastes almost nothing; scanning a
+volume's refs to build the work queue takes **5 s**; and per-article slob reads are a
+negligible share of the cost. So neither duplicates nor slob access argue for a different
+strategy.
+
+What *does* cost something is the per-shard artifact download (3.1–3.9 min), because each
+shard pulls the whole 4.19 GB volume it needs only a fifth of. Fetching bin ranges instead
+would cut that to ~30 s and, for en, 201 GB of transfer to ~40 GB — but with jobs queued in
+waves the wall-time saving is minutes, and **the shard count is the bigger lever**:
+`ARTICLES_PER_JOB` was tuned for the old 45 art/s build, so en would have needed 48 shards
+(3–5 waves, 201 GB). At the measured 290 art/s it is 600k articles per job: de 9 shards, en
+20 — one wave each, 84 GB.
+
 **Caching the `.slob` volumes between runs.** Measured, this is a bad trade on both axes.
 Fetching a 4.19 GB volume takes **1.0–2.3 min** from the mirror (it is fast), and the three
 volumes fetch *in parallel*, so a cache would save ~2 minutes of wall clock. Against that:

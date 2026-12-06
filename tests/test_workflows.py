@@ -243,3 +243,22 @@ def test_every_action_runs_on_a_supported_node():
         using = next((ln.split("using:")[1].strip().strip('\'"') for ln in text.splitlines()
                       if "using:" in ln), "")
         assert "node20" not in using, "%s runs on %s; bump it" % (spec, using)
+
+
+def test_shard_size_keeps_a_language_inside_one_wave():
+    """Jobs beyond the concurrency limit queue, so wall clock is (waves x shard time).
+
+    `ARTICLES_PER_JOB` was 250k, sized for the old 45 art/s build; after the parse-once fix
+    (~290 art/s) that made 21 shards for de and ~48 for en — three or more waves, and 201 GB
+    of artifact downloads. The constant is the lever, not the sharding strategy.
+    """
+    import re
+
+    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
+    run = [s for s in doc["jobs"]["plan"]["steps"] if s.get("id") == "m"][0]["run"]
+    per_job = int(re.search(r"ARTICLES_PER_JOB\s*=\s*([0-9_]+)", run).group(1).replace("_", ""))
+    assert per_job >= 500_000, "a 6-hour job at ~290 art/s fits far more than %d" % per_job
+    CONCURRENT = 20                     # the free-plan limit the workflow documents
+    for name, articles in (("de", 5_147_202), ("en", 11_800_000)):
+        shards = -(-articles // per_job)
+        assert shards <= CONCURRENT, "%s needs %d shards: more than one wave" % (name, shards)
