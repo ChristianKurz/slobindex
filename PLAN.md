@@ -255,6 +255,46 @@ corpus (50 segment reads + a range scan) peaked at 38 MB RSS, of which 25 MB was
 decompressed segment. So compacting the file buys installed size and download size, not
 memory — there is no memory pressure forcing compression.
 
+### Where the bytes actually are, per article (real corpus, measured + one estimate)
+
+| part | per article | total | share |
+|---|---|---|---|
+| `md_seg` — already zstd | 304 B | 1.57 GB | **19 %** |
+| FTS5 index of 1500 chars | ~1,073 B | ~5.52 GB | **65 %** |
+| everything else (docs, refs, articles, edges, indexes) | ~262 B | ~1.35 GB | 16 % |
+| | **1,640 B** | **8.44 GB** | |
+
+The markdown is *not* the bulk — the search index is, by 3.4x. This decides the chunk
+design, so it is worth stating plainly:
+
+- **Chunks of markdown only + one central index** (the obvious split) means the index is
+  81 % of the corpus and must be downloaded whole. Partial download could then skip at
+  most 19 % — the point of chunking would be lost.
+- **Chunks carrying their own index share** (FTS, docs, edges) with a small global spine
+  for title->chunk resolution is what makes partial download real: a chunk's cost is ~1 kB
+  of index per article, i.e. two thirds of it.
+- **The one big lever is how much text is indexed.** Measured on 1600 real articles,
+  FTS size tracks the indexed characters almost linearly:
+
+  | indexed chars | FTS per article | index | corpus on disk |
+  |---|---|---|---|
+  | 1500 (today) | 1,073 B | 5.52 GB | 8.44 GB |
+  | 1000 | 714 B | 3.70 GB | 6.62 GB (78 %) |
+  | 800 | 573 B | 2.93 GB | 5.84 GB (69 %) |
+  | 400 | 315 B | 1.60 GB | 4.52 GB (54 %) |
+
+  Today's 1500 was chosen as "the lead, terms beyond it add nothing" — not measured. Cutting
+  to 800 removes ~2.6 GB (31 % of the file) and would need a recall check before adoption.
+
+### Do not compress twice
+
+`md_seg` is already zstd, so the artifact's deflate achieves ~1.0x on 19 % of the file and
+only works on the other 81 %. That is why the split above is also the compression plan:
+ship the markdown chunks as they are (already compressed, no second pass) and compress the
+index once, as a whole, where it pays 4.59x. Artifact deflate on the whole `.db` is
+therefore not "double compression" in a harmful sense, but it is wasted CPU on the markdown
+and it prevents the 4.59x that whole-file zstd would get on the index.
+
 ### FTS5 options: bm25 is what you pay for
 
 Rebuilding the index from the same text, on 1600 real articles:
