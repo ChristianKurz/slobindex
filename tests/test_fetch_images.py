@@ -71,6 +71,24 @@ def test_shrink_url_leaves_a_non_rasterisable_original_alone():
         == "https://upload.wikimedia.org/wikipedia/commons/d/d2/Logo"
 
 
+@pytest.mark.parametrize("name,expect_ext", [
+    ("Name.jpg", "jpg"),     # a .jpg source stays .jpg
+    ("Name.jpeg", "jpeg"),
+    ("Name.png", "png"),
+    ("Name.gif", "gif"),
+    ("Name.webp", "webp"),
+    ("Logo.svg", "png"),     # rasterised by Wikimedia, delivered as png
+    ("Scan.tif", "png"),
+])
+def test_shrink_url_of_a_plain_original_keeps_the_source_extension(name, expect_ext):
+    """Measured: asking for 330px-Name.png on a .jpg original is HTTP 400, and a JPEG
+    rendition is served as 330px-Name.jpg. Getting this wrong 400s every article that links an
+    original rather than a thumbnail."""
+    plain = "https://upload.wikimedia.org/wikipedia/commons/d/d2/" + name
+    out = shrink_url(plain, 330)
+    assert out.endswith("/330px-%s.%s" % (name.rsplit(".", 1)[0], expect_ext)), out
+
+
 def test_size_of_reads_the_width_segment():
     assert size_of(THUMB) == 960
     assert size_of(PLAIN) == 0

@@ -96,8 +96,14 @@ def shrink_url(url, max_px=MAX_PX):
         name = tail.rsplit("/", 1)[1]
         if not _FILE_EXT.search(name):
             return url
-        stem = name.rsplit(".", 1)[0]
-        return "%s%s/thumb/%s/%dpx-%s.png" % (host, prefix, tail, ladder_width(max_px), stem)
+        stem, ext = name.rsplit(".", 1)
+        # The rendition keeps the source extension: a JPEG original becomes 330px-Name.jpg.
+        # Asking for 330px-Name.png on a .jpg source is HTTP 400, not a fallback, and only
+        # the formats Wikimedia rasterises (svg, tiff) are delivered as .png.
+        if ext.lower() in ("svg", "tif", "tiff"):
+            ext = "png"
+        return "%s%s/thumb/%s/%dpx-%s.%s" % (host, prefix, tail, ladder_width(max_px),
+                                             stem, ext)
     return url
 
 

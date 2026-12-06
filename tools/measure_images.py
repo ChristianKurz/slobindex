@@ -40,6 +40,7 @@ WIDTHS = (330, 960, 1920)          # candidate sources, all judged at DISPLAY
 REF_WIDTH = 1920                   # ground truth: the widest rendition that exists
 DISTS = ("2", "4", "6")            # JXL distances
 JPEG_Q = (30, 60)                  # JPEG qualities, for the no-new-format comparison
+EFFORT = 3                         # cjxl -e; effort barely moves quality but scales runtime
 API_GAP = 1.2                      # seconds between downloads; the host throttles bursts
 UA = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
 
@@ -112,7 +113,7 @@ def score(reference_png, candidate_png):
     return float(compute_ssimulacra2(reference_png, candidate_png))
 
 
-def encode_jxl(src, distance, tag, work, size, progressive=True):  # noqa: D401
+def encode_jxl(src, distance, tag, work, size, progressive=True, effort=EFFORT):  # noqa: D401
     """cjxl from a local file, decode, then downscale the way a compositor would.
 
     Progressive output is what makes a truncated file meaningful (LF first, then passes), so
@@ -121,9 +122,9 @@ def encode_jxl(src, distance, tag, work, size, progressive=True):  # noqa: D401
     from PIL import Image
 
     jp = os.path.join(work, tag + ".jxl")
-    flags = ["cjxl", "-d", distance, "-e", "4", src, jp]
+    flags = ["cjxl", "-d", distance, "-e", str(effort), src, jp]
     if progressive:
-        done = subprocess.run(["cjxl", "-d", distance, "-e", "4", "--progressive", src, jp],
+        done = subprocess.run(["cjxl", "-d", distance, "-e", str(effort), "--progressive", src, jp],
                               capture_output=True, timeout=240)
         if done.returncode != 0 or not os.path.exists(jp):
             done = subprocess.run(flags, capture_output=True, timeout=240)
@@ -280,11 +281,22 @@ def main():
     ap.add_argument("--sample", default="tests/data/jxl-sample.json")
     ap.add_argument("--out", default="jxl-truncation.json")
     ap.add_argument("--limit", type=int, default=30, help="images to measure")
+    ap.add_argument("--widths", default=",".join(map(str, WIDTHS)),
+                    help="candidate source widths, comma separated")
+    ap.add_argument("--dists", default=",".join(DISTS), help="JXL distances, comma separated")
+    ap.add_argument("--qualities", default=",".join(map(str, JPEG_Q)),
+                    help="JPEG qualities, comma separated")
+    ap.add_argument("--effort", type=int, default=EFFORT, help="cjxl -e (3 is fast, 7 slow)")
     ap.add_argument("--cache", default="jxl-sample")
     ap.add_argument("--emit-dir", default=None,
                     help="write the 960px progressive JXLs here for offline prefix testing")
     a = ap.parse_args()
 
+    global WIDTHS, DISTS, JPEG_Q, EFFORT
+    WIDTHS = tuple(int(x) for x in a.widths.split(",") if x.strip())
+    DISTS = tuple(x.strip() for x in a.dists.split(",") if x.strip())
+    JPEG_Q = tuple(int(x) for x in a.qualities.split(",") if x.strip())
+    EFFORT = a.effort
     urls = json.load(open(a.sample))[: a.limit]
     cache, work = Cache(a.cache), tempfile.mkdtemp()
     rows = []
