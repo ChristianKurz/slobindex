@@ -191,22 +191,27 @@ def get_article(slug):
             if v and v not in tries:
                 tries.append(v)
         arts, _segs = md_tables(c)
+        # key and slug are index columns, the byte range is a text-file column: resolve
+        # the title first, then the pointer, instead of assuming one table has both.
         r = None
         for v in tries:
             r = c.execute(
-                "SELECT key, slug, seg, off, len FROM %s WHERE key=? LIMIT 1" % arts,
-                (v,),
+                "SELECT key, slug FROM docs WHERE slug=? OR key=? LIMIT 1", (v, v)
             ).fetchone()
             if r:
                 break
         if not r:
             r = c.execute(
-                "SELECT key, slug, seg, off, len FROM %s WHERE key=? COLLATE NOCASE LIMIT 1"
-                % arts, (tries[0],),
+                "SELECT key, slug FROM docs WHERE key=? COLLATE NOCASE LIMIT 1", (tries[0],)
             ).fetchone()
         if not r:
             return None
-        md = segments.read_article(c, r["seg"], r["off"], r["len"], None, _DCTX)
+        ptr = c.execute(
+            "SELECT seg, off, len FROM %s WHERE key=? LIMIT 1" % arts, (r["key"],)
+        ).fetchone()
+        if not ptr:
+            return None
+        md = segments.read_article(c, ptr["seg"], ptr["off"], ptr["len"], None, _DCTX)
     finally:
         c.close()
     return {"key": r["key"], "slug": r["slug"], "md": md}
@@ -241,7 +246,7 @@ def search(q, limit=30):
         rows = [
             dict(r)
             for r in c.execute(
-                "SELECT key, slug, seg, off, len FROM %s WHERE key LIKE ? LIMIT ?" % arts,
+                "SELECT key, slug FROM docs WHERE key LIKE ? LIMIT ?",
                 (like, limit),
             ).fetchall()
         ]

@@ -118,3 +118,28 @@ def test_viewer_stats_read_the_segment_table(viewer):
     st = viewer.stats()
     assert st["articles"] == 6
     assert st["zstd_mb"] >= 0
+
+
+def test_viewer_reads_a_split_corpus(tmp_path):
+    """The shipped layout: pointers and segments in `<name>-text.db`, titles in the index.
+
+    A single-file fixture cannot catch a query that mixes columns from both files, which
+    is exactly how `no such column: slug` reached CI.
+    """
+    from . import fixtures
+
+    path = str(tmp_path / "de.db")
+    fixtures.make_split_index(path)
+    sv.DB = path
+    sv._DCTX.clear()
+    try:
+        a = sv.get_article("Bauhaus")
+        assert a and "Kunstschule" in a["md"]
+        hits = sv.search("Bauhaus")
+        assert [h[1] for h in hits][:1] == ["Bauhaus"]
+        body = sv.search("Großkatze")          # fts only, no title match
+        assert "Tiger" in [h[1] for h in body]
+        st = sv.stats()
+        assert st["articles"] == 6 and st["zstd_mb"] >= 0
+    finally:
+        sv.DB = None

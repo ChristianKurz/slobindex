@@ -14,6 +14,31 @@ import zstandard as zstd
 from slobindex.schema import SCHEMA as INDEX_SCHEMA
 
 
+def make_split_index(path, lang="de", rows=None):
+    """The shipped layout: an index file plus its `<name>-text.db` beside it.
+
+    Same rows as make_index, split the way the merge does it, so tests can exercise the
+    two-file path without building and merging real parts.
+    """
+    import os
+
+    from slobindex.build.merge_corpus import _split_text
+    from slobindex.schema import stamp
+
+    make_index(path, lang, rows)
+    con = sqlite3.connect(path)
+    try:
+        text = _split_text(con, path, lang)
+    finally:
+        con.close()
+    tcon = sqlite3.connect(text)
+    stamp(tcon)
+    tcon.commit()
+    tcon.close()
+    assert os.path.exists(text)
+    return path
+
+
 def make_index(path, lang="de", rows=None):
     """A minimal unified corpus: articles (md) + refs + contentless fts + docs/edges."""
     rows = rows or [
