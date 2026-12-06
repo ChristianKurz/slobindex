@@ -120,6 +120,22 @@ Recorded because they were stated confidently and were wrong:
 
 ## Considered and rejected
 
+**Caching the `.slob` volumes between runs.** Measured, this is a bad trade on both axes.
+Fetching a 4.19 GB volume takes **1.0–2.3 min** from the mirror (it is fast), and the three
+volumes fetch *in parallel*, so a cache would save ~2 minutes of wall clock. Against that:
+
+- the free Actions cache is 10 GB per repository with 7-day retention; de's three volumes are
+  **9.7 GB**, i.e. 97 % of it for 2 minutes. en's are **27.1 GB**, which needs a paid plan
+  (going past 10 GB is pay-as-you-go since Nov 2025);
+- worse, it would **evict the 64 MB pageviews extract**, whose stage costs 13.5 minutes — the
+  cache would trade a 13.5-minute saving for a 2-minute one.
+
+The 3.86 GB pageviews *source* is not worth caching either: the extract is 64 MB, immutable
+per finished month, and skipping the download *and* the decompression is the whole point.
+
+If the mirror ever becomes the bottleneck, the answer is a release asset (split, since one
+asset is capped at 2 GB) or a self-hosted copy — not the action cache.
+
 - **`mwparserfromhell`** for templates: a real parser, but it has no writer, and we would
   trade a tested converter for a parser plus a renderer of our own.
 - **Row-level compression** ([sqlite-zstd](https://github.com/phiresky/sqlite-zstd)):
