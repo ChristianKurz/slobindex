@@ -123,6 +123,59 @@ Recorded because they were stated confidently and were wrong:
   simpler than the immutable-chunk design this plan used to carry.
 - **Semantic search in CI**, and a content-hash cache for the vectors.
 
+## Images (next piece of work)
+
+Goal: a reader should see the visuals without a network, and a slightly blurry picture
+is enough on a phone. Existing groundwork in `fetch_images.py`: a separate `images.db`
+(`url_key, url, mime, width, height, bytes`), a thumbnail ladder (Wikimedia only serves
+40/60/120/250/330/500/960 px and answers HTTP 400 otherwise), `shrink_url()` to ask for a
+smaller rendition, and a viewer that rewrites `<img src>` to the local store when the key is
+present.
+
+### There *is* a per-image popularity file
+
+[Wikimedia mediacounts](https://dumps.wikimedia.org/other/mediacounts/), daily, one
+`.tsv.bz2` per day, **2.39 GB compressed** for 2026-12-05. Rows are
+`<url-path> <bytes> <requests> ...` where the path is on `upload.wikimedia.org` — global, so
+an image used by de, en and es is one row. One recent day is enough: image popularity is
+stable over months, unlike article traffic.
+
+Our own keys are already global too: `key_of()` strips the host and the `/wikipedia/` prefix,
+so the same Commons picture referenced from de and en is **one row**. The two key shapes
+differ by a `/thumb/` segment and a trailing size suffix, so the join needs a normalisation,
+not a redesign.
+
+### Design
+
+1. **Select by byte budget, not by file count.** Image sizes differ by orders of magnitude,
+   so "top 30 % of files" could be 5 % or 80 % of the bytes. Rank by popularity and take
+   until a budget is reached (8 GB would be comparable to the whole text).
+2. **Weight by where the image sits.** The lead image of an article is worth far more than
+   the twelfth; position in the markdown is a free relevance signal. Score ≈ article
+   popularity × image popularity × position decay, so the lead image of every article comes
+   first and body images only for popular articles.
+3. **One rendition per image, in a size column.** `images(url_key, width, mime, bytes)` with
+   `(url_key, width)` as the key: ship 250 px, and fetch 960 px on demand when the reader
+   clicks a picture that is too coarse to interpret.
+4. **Read-only shipped store, separate writable cache.** `images.db` ships and is verified by
+   sha256; a second `images-cache.db` takes runtime fetches so the shipped file stays
+   immutable and the cache can be evicted, capped and deleted. The viewer is otherwise
+   read-only by construction and this keeps that property for the shipped file.
+5. **Shared across languages.** Keys are wiki-agnostic, so one store serves de, en and es.
+
+### Prior art
+
+- **[Kiwix](https://get.kiwix.org/en/faq-items/what-do-mini-nopic-and-maxi-mean-in-the-wikipedia-zim-files/)**
+  ships three flavours: `nopic` (**75 % smaller** — so images are ~75 % of a full ZIM),
+  `mini` (lead + infobox only, 95 % smaller), `maxi` (full). They *drop* images rather than
+  shrink them; low-resolution-but-present is the gap this design fills.
+- **[mediacounts](https://dumps.wikimedia.org/other/mediacounts/)** — the popularity source,
+  and its own README warns the counts are approximate ("several shortcomings"), which is fine
+  for ranking.
+- **Wikimedia's thumbnail ladder** — a hard constraint, already handled by `ladder_width()`.
+- **`pageimages` / `/page/media-list/`** — the API that answers "which image represents this
+  article", a better relevance signal than global popularity alone if we ever want it.
+
 ## Considered and rejected
 
 **Cache: one stage qualifies.** Wall-clock per stage, measured on builds #34/#39:
