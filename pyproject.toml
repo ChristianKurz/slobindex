@@ -32,6 +32,13 @@ slobindex-probe-artifact = "slobindex.probe_artifact:main"
 [tool.hatch.build.targets.wheel]
 packages = ["slobindex"]
 
+# ---------------------------------------------------------------- uv
+[tool.uv]
+# Pin the toolchain: without this, setup-uv in CI asks the GitHub API for "latest" and
+# fails the whole job when that call has a bad minute (seen on build #32, one volume job
+# died before doing any work). `uvx`/`uv run` also refuse a newer uv than this.
+required-version = ">=0.13.12"
+
 # ---------------------------------------------------------------- ruff
 [tool.ruff]
 line-length = 120
