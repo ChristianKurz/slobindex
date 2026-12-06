@@ -8,12 +8,15 @@ repo, so it gets a test.
 
 from __future__ import annotations
 
+import ast
 import glob
 import os
+import pathlib
 
 import pytest
 import yaml
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "*.yml")))
 
 
@@ -262,3 +265,16 @@ def test_shard_size_keeps_a_language_inside_one_wave():
     for name, articles in (("de", 5_147_202), ("en", 11_800_000)):
         shards = -(-articles // per_job)
         assert shards <= CONCURRENT, "%s needs %d shards: more than one wave" % (name, shards)
+
+
+def test_the_image_measurement_lives_in_a_lintable_file():
+    """A ~150-line heredoc inside a workflow cannot be linted, imported or unit tested, and
+    it crashed on a KeyError that any editor would have flagged. The workflow must call a
+    real module instead of carrying the code."""
+    workflow = (ROOT / ".github/workflows/jxl-truncation.yml").read_text()
+    assert "tools/measure_images.py" in workflow
+    body = workflow.split("python - <<", 1)
+    assert len(body) == 1, "the workflow carries inline python again"
+    tool = ROOT / "tools/measure_images.py"
+    assert tool.exists()
+    ast.parse(tool.read_text())     # parses, and ruff covers the rest

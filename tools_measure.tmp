@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""How should the offline image store encode a rendition?
+
+Everything is judged the way a phone shows it: a 330 px slot, scored with SSIMULACRA2 (the
+metric the JPEG XL authors use — 0-100, ~90 reads as visually indistinguishable, ~50 as
+clearly damaged) against the widest rendition Wikimedia will serve.
+
+    uv run --with pillow --with numpy --with ssimulacra2 \
+        python tools/measure_images.py --limit 30
+
+Three questions, because they were conflated the first time:
+
+  * codec    — same 330 px source, JPEG at q30/q60 vs JXL at -d2/4/6
+  * width    — sources of 330/960/1920 px, all downscaled to 330 before scoring: does spending
+               bytes on *more pixels* beat spending them on finer pixels?
+  * budget   — at one byte budget, which combination scores best
+
+The width ladder is not free choice: Wikimedia answers HTTP 400 for anything outside
+40/60/120/250/330/500/960/1920, and throttles bursts (429), so downloads are spaced.
+The sample is committed (tests/data/jxl-sample.json) and its bytes cached, so runs compare.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from PIL import Image
+from ssimulacra2 import compute_ssimulacra2
+
+PARSE = argparse.ArgumentParser()
