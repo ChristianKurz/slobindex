@@ -106,11 +106,21 @@ def score(reference_png, candidate_png):
     return float(compute_ssimulacra2(reference_png, candidate_png))
 
 
-def encode_jxl(src, distance, tag, work, size):
-    """cjxl from a local file, decode, then downscale the way a compositor would."""
+def encode_jxl(src, distance, tag, work, size, progressive=True):
+    """cjxl from a local file, decode, then downscale the way a compositor would.
+
+    Progressive output is what makes a truncated file meaningful (LF first, then passes), so
+    ask for it — but the flag is not in every cjxl build, so fall back rather than fail.
+    """
     jp = os.path.join(work, tag + ".jxl")
-    subprocess.run(["cjxl", "-d", distance, "-e", "4", src, jp],
-                   capture_output=True, timeout=240)
+    flags = ["cjxl", "-d", distance, "-e", "4", src, jp]
+    if progressive:
+        done = subprocess.run(["cjxl", "-d", distance, "-e", "4", "--progressive", src, jp],
+                              capture_output=True, timeout=240)
+        if done.returncode != 0 or not os.path.exists(jp):
+            done = subprocess.run(flags, capture_output=True, timeout=240)
+    else:
+        done = subprocess.run(flags, capture_output=True, timeout=240)
     if not os.path.exists(jp):
         return None
     raw = jp + ".png"
@@ -135,7 +145,7 @@ def encode_jpeg(src, quality, tag, work, size):
     return {"bytes": len(buf.getvalue()), "png": png}
 
 
-def measure_one(cache, url, n, work):
+def measure_one(cache, url, n, work, emit_dir=None):
     """Every pipeline for one image, all scored against the same 330 px reference."""
     big = largest_source(cache, url)
     if big is None:
@@ -156,10 +166,21 @@ def measure_one(cache, url, n, work):
         im.save(src, "PNG")
         cell = {"size": list(im.size), "jxl": {}, "jpeg": {}}
         for d in DISTS:
-            r = encode_jxl(src, d, "i%d_w%d_d%s" % (n, width, d), work, ref.size)
+            tag = "i%d_w%d_d%s" % (n, width, d)
+            r = encode_jxl(src, d, tag, work, ref.size)
             if r:
                 cell["jxl"][d] = {"bytes": r["bytes"], "score": score(ref_png, r["png"]),
                                   "mode": r["mode"]}
+                # keep a few real files so the prefix decoder can be tested where cjxl
+                # does not exist (Termux has libjxl and no tools)
+                if emit_dir and width == WIDTHS[-1] and d == DISTS[1]:
+                    os.makedirs(emit_dir, exist_ok=True)
+                    with open(os.path.join(work, tag + ".jxl"), "rb") as f:
+                        data = f.read()
+                    with open(os.path.join(emit_dir, "sample-%02d-%dpx.jxl" % (n, width)),
+                              "wb") as f:
+                        f.write(data)
+                    ref.save(os.path.join(emit_dir, "sample-%02d-ref.png" % n), "PNG")
         for q in JPEG_Q:
             r = encode_jpeg(src, q, "i%d_w%d_q%d" % (n, width, q), work, ref.size)
             cell["jpeg"][str(q)] = {"bytes": r["bytes"], "score": score(ref_png, r["png"])}
@@ -249,13 +270,15 @@ def main():
     ap.add_argument("--out", default="jxl-truncation.json")
     ap.add_argument("--limit", type=int, default=30, help="images to measure")
     ap.add_argument("--cache", default="jxl-sample")
+    ap.add_argument("--emit-dir", default=None,
+                    help="write the 960px progressive JXLs here for offline prefix testing")
     a = ap.parse_args()
 
     urls = json.load(open(a.sample))[: a.limit]
     cache, work = Cache(a.cache), tempfile.mkdtemp()
     rows = []
     for n, url in enumerate(urls, 1):
-        row = measure_one(cache, url, n, work)
+        row = measure_one(cache, url, n, work, a.emit_dir)
         if row is None:
             print("  %2d/%d skipped (no source)" % (n, len(urls)))
             continue

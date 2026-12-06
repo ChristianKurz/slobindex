@@ -49,7 +49,9 @@ jobs:
           cjxl --version 2>&1 | head -1
           djxl --version 2>&1 | head -1
           echo "--- djxl: any truncation support? ---"
-          djxl --help 2>&1 | grep -i -E "partial|truncat" || echo "(none offered)"
+          djxl --help 2>&1 | grep -i -E "partial|truncat|progressive" || echo "(none offered)"
+          echo "--- cjxl: progressive encoding? ---"
+          cjxl --help 2>&1 | grep -i -E "progressive|group" || echo "(none named)"
 
       - name: Cache the sample images
         uses: actions/cache@v6
@@ -64,7 +66,16 @@ jobs:
             python tools/measure_images.py \
               --sample tests/data/jxl-sample.json \
               --out jxl-truncation.json \
-              --cache jxl-sample
+              --cache jxl-sample \
+              --emit-dir jxl-samples
+
+      - name: Upload the encoded samples
+        uses: actions/upload-artifact@v7
+        with:
+          name: jxl-samples
+          path: jxl-samples
+          retention-days: 14
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
