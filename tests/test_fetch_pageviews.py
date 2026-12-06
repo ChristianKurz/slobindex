@@ -71,3 +71,45 @@ def test_an_empty_result_is_an_error_not_an_empty_file(tmp_path, monkeypatch):
     with pytest.raises(fp.FetchError, match="no rows"):
         fp.fetch("de", "2026-11", str(out))
     assert not out.exists() or out.stat().st_size == 0
+
+
+def test_a_truncated_stream_is_an_error_not_a_short_file(tmp_path, monkeypatch):
+    """A download that ends early still *looks* like a usable stream; bz2 knows better."""
+    import bz2
+    import io
+
+    full = bz2.compress(b"de.wikipedia Berlin 1 desktop 10 A1\n" * 1000)
+    truncated = full[: len(full) // 2]
+
+    class Resp(io.BytesIO):
+        pass
+
+    monkeypatch.setattr(fp.urllib.request, "urlopen", lambda *a, **k: Resp(truncated))
+    with pytest.raises(fp.FetchError, match="truncated|end marker"):
+        fp.fetch("de", "2026-11", str(tmp_path / "views.tsv"))
+
+
+def test_the_line_loop_is_linear_not_quadratic(tmp_path, monkeypatch):
+    """The old loop re-split the remaining buffer per line (O(n^2)): 11 MB took 339 s.
+
+    A generous ceiling still fails loudly if that pattern comes back; the fixed version
+    does this input in ~0.1 s.
+    """
+    import bz2
+    import io
+    import time
+
+    rows = "".join(
+        "%s Title_%d %d desktop %d A1\n"
+        % ("de.wikipedia" if i % 50 == 0 else "aa.wikibooks", i, i, i % 977)
+        for i in range(100_000)
+    ).encode()
+
+    class Resp(io.BytesIO):
+        pass
+
+    monkeypatch.setattr(fp.urllib.request, "urlopen",
+                        lambda *a, **k: Resp(bz2.compress(rows, 9)))
+    start = time.time()
+    fp.fetch("de", "2026-11", str(tmp_path / "views.tsv"))
+    assert time.time() - start < 20, "line loop regressed to quadratic behaviour"

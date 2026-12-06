@@ -83,19 +83,30 @@ def fetch(lang, month, out_path):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     resp = urllib.request.urlopen(req, timeout=120)
     decomp = bz2.BZ2Decompressor()
+    prefix = (wiki + " ").encode()
     buf = b""
+    last_report = t0
     try:
         while True:
             chunk = resp.read(1 << 20)
             if not chunk:
                 break
             buf += decomp.decompress(chunk)
-            # process complete lines; keep the tail for the next read
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if not line:
+            if b"\n" not in buf:
+                continue
+            # Split the whole chunk ONCE. The previous loop did
+            # `line, buf = buf.split(b"\n", 1)` per line, which copies the remaining
+            # buffer for every row: measured 11.2 MB of rows took 339 s that way and
+            # 0.14 s this way (2400x), i.e. the real 3.9 GB file never finished and the
+            # job uploaded an empty pageviews artifact.
+            parts = buf.split(b"\n")
+            buf = parts.pop()            # last piece may be incomplete
+            n += len(parts)
+            for line in parts:
+                # Cheap byte test first: only ~1 row in 1000 belongs to this wiki, and
+                # decoding is the second-most expensive thing here.
+                if not line.startswith(prefix):
                     continue
-                n += 1
                 row = parse_row(line.decode("utf-8", "replace"))
                 if row is None or row[0] != match:
                     continue
@@ -104,10 +115,18 @@ def fetch(lang, month, out_path):
                     continue
                 totals[title] = totals.get(title, 0) + total
                 keep += 1
-            if n % 5_000_000 == 0:
-                print("  %d rows, %d kept (%.0fs)" % (n, keep, time.time() - t0), flush=True)
+            if time.time() - last_report > 30:
+                last_report = time.time()
+                es = time.time() - t0
+                print("  %d rows, %d kept (%.0fs, %.1f M rows/s)"
+                      % (n, keep, es, n / es / 1e6), flush=True)
     finally:
         resp.close()
+
+    # A truncated download leaves a usable-looking stream that simply ends early. bz2
+    # knows: `.eof` is only set once the end-of-stream marker was seen.
+    if not decomp.eof:
+        raise FetchError("%s: stream ended before the bz2 end marker (truncated?)" % url)
 
     # A silent empty result is a format change, not an empty wiki: this is how the
     # space-separated layout went unnoticed (the artifact was a 0-byte file and every
