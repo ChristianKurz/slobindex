@@ -40,15 +40,18 @@ def make_index(path, lang="de", rows=None):
     segs, offs = w.close()
     con.executemany("INSERT OR REPLACE INTO md_seg VALUES(?,?)", segs)
     seg_of = {k: (s0, off, ln) for k, s0, off, ln in offs}
-    for key, vol, b, i, text in rows:
+    for did, (key, vol, b, i, text) in enumerate(rows, 1):
         seg, off, ln = seg_of[key]
         con.execute("INSERT OR REPLACE INTO refs VALUES(?,?,?,?,?)", (key.casefold(), key, vol, b, i))
         con.execute("INSERT OR REPLACE INTO articles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (key, key.replace(" ", "_"), lang, vol, b, i, seg, off, ln,
                      len(text)*4, len(text), 0))
+        # an id per article: using the bin index collided for two articles in one bin
         con.execute("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?,?,?,?,?)",
-                    (b, key, key.casefold(), vol, b, i, None, None, key.replace(" ", "_")))
-        con.execute("INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,(SELECT rowid FROM articles WHERE key=?))",
+                    (did, key, key.casefold(), vol, b, i, None, None, key.replace(" ", "_")))
+        # fts.rowid is docs.id (a stable identity), not articles.rowid: since the
+        # index/text split the rowid must not depend on where the text lives.
+        con.execute("INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,(SELECT id FROM docs WHERE key=?))",
                     (key, vol, b, i, text, key))
     from slobindex.schema import stamp
 

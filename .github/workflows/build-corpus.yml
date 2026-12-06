@@ -58,6 +58,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      # the fetch job is a matrix over volumes; without this line its matrix is empty and
+      # every matrix job is skipped with an unresolved name (no error, no jobs)
+      volumes: ${{ steps.m.outputs.volumes }}
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6

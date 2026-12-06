@@ -26,7 +26,7 @@ import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import segments
+from .. import core, segments
 
 DB = None
 IMAGES = None      # optional second sqlite: url_key -> bytes (fetch_images.py)
@@ -75,9 +75,22 @@ _DCTX = {}
 
 
 def con():
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    """Open the corpus read-only, with its markdown file attached.
+
+    Since the split the article pointers and segments live in `<lang>-text.db`; the index
+    only carries the title tables, the link graph and the search index.
+    """
+    c = core.open_corpus(DB)
     c.row_factory = sqlite3.Row
     return c
+
+
+def md_tables(c):
+    """(articles, md_seg) for whatever file holds the markdown."""
+    arts, segs = core.md_source(c)
+    if arts is None:
+        raise sqlite3.OperationalError("no markdown tables next to %s" % DB)
+    return arts, segs
 
 
 _DCTX = {}
@@ -177,22 +190,23 @@ def get_article(slug):
         for v in (slug, urllib.parse.unquote(slug), urllib.parse.unquote(slug).replace("_", " ")):
             if v and v not in tries:
                 tries.append(v)
+        arts, _segs = md_tables(c)
         r = None
         for v in tries:
             r = c.execute(
-                "SELECT key, slug, lang, seg, off, len FROM articles WHERE slug=? OR key=? LIMIT 1",
-                (v, v),
+                "SELECT key, slug, seg, off, len FROM %s WHERE key=? LIMIT 1" % arts,
+                (v,),
             ).fetchone()
             if r:
                 break
         if not r:
             r = c.execute(
-                "SELECT key, slug, lang, seg, off, len FROM articles WHERE key=? COLLATE NOCASE LIMIT 1",
-                (tries[0],),
+                "SELECT key, slug, seg, off, len FROM %s WHERE key=? COLLATE NOCASE LIMIT 1"
+                % arts, (tries[0],),
             ).fetchone()
         if not r:
             return None
-        md = segments.read_article(c, r["seg"], r["off"], r["len"], r["lang"], _DCTX)
+        md = segments.read_article(c, r["seg"], r["off"], r["len"], None, _DCTX)
     finally:
         c.close()
     return {"key": r["key"], "slug": r["slug"], "md": md}
@@ -201,16 +215,11 @@ def get_article(slug):
 def stats():
     c = con()
     try:
-        n, hb, mb, zb = c.execute(
-            "SELECT count(*), sum(html_bytes), sum(md_bytes),"
-            " (SELECT coalesce(sum(length(data)),0) FROM md_seg) FROM articles"
-        ).fetchone()
-        return {
-            "articles": n or 0,
-            "html_mb": round((hb or 0) / 1e6, 1),
-            "md_mb": round((mb or 0) / 1e6, 1),
-            "zstd_mb": round((zb or 0) / 1e6, 1),
-        }
+        arts, segs = core.md_source(c)
+        n = c.execute("SELECT count(*) FROM %s" % (arts or "articles")).fetchone()[0]
+        zb = c.execute("SELECT coalesce(sum(length(data)),0) FROM %s"
+                       % (segs or "md_seg")).fetchone()[0]
+        return {"articles": n or 0, "zstd_mb": round((zb or 0) / 1e6, 1)}
     finally:
         c.close()
 
@@ -227,11 +236,12 @@ def search(q, limit=30):
     """
     c = con()
     try:
+        arts, _segs = md_tables(c)
         like = "%" + q.replace("%", "").replace("_", "") + "%"
         rows = [
             dict(r)
             for r in c.execute(
-                "SELECT key, slug, lang, seg, off, len FROM articles WHERE key LIKE ? LIMIT ?",
+                "SELECT key, slug, seg, off, len FROM %s WHERE key LIKE ? LIMIT ?" % arts,
                 (like, limit),
             ).fetchall()
         ]
@@ -240,8 +250,8 @@ def search(q, limit=30):
                 rows += [
                     dict(r)
                     for r in c.execute(
-                        "SELECT a.key, a.slug, a.lang, a.seg, a.off, a.len FROM fts "
-                        "JOIN articles a ON a.rowid = fts.rowid "
+                        "SELECT d.key, d.slug FROM fts "
+                        "JOIN docs d ON d.id = fts.rowid "
                         "WHERE fts MATCH ? ORDER BY bm25(fts, 1.0) LIMIT ?",
                         (_fts_query(q), limit),
                     ).fetchall()
@@ -254,13 +264,25 @@ def search(q, limit=30):
             if r["key"] in seen:
                 continue
             seen.add(r["key"])
-            uniq.append(r)
+            uniq.append(dict(r))
 
+        # the pointer for a key lives in the markdown file, not in the index, so resolve
+        # them in one query instead of assuming the index knows where the bytes are
         ql = q.casefold()
+        keys = [r["key"] for r in uniq]
+        ptr = {}
+        if keys:
+            marks = ",".join("?" * len(keys))
+            ptr = {r["key"]: (r["seg"], r["off"], r["len"]) for r in c.execute(
+                "SELECT key, seg, off, len FROM %s WHERE key IN (%s)" % (arts, marks),
+                keys)}
         hits = []
         for r in uniq:
+            if r["key"] not in ptr:
+                continue
+            seg, off, ln = ptr[r["key"]]
             try:
-                t = segments.read_article(c, r["seg"], r["off"], r["len"], r["lang"], _DCTX)
+                t = segments.read_article(c, seg, off, ln, None, _DCTX)
             except Exception:
                 continue
             kc = r["key"].casefold()
