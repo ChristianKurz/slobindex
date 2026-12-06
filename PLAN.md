@@ -331,6 +331,41 @@ chars) instead of receiving staged text. That removes ~35 % of every part, remov
 10 GB of dead pages that made VACUUM necessary in the first place, and keeps the merge
 inside the disk budget.
 
+### Can the index stay compressed on disk and be queried on demand? Not with stock SQLite
+
+SQLite addresses pages at `N x page_size`; a compressed container has no such
+addressability, so random access requires a VFS — a native extension per ABI in every
+reader, including the app. And keeping the file queryable costs compression, because the
+frame you must decompress to reach one page sets the worst-case match distance. Measured on
+real metadata pages, level 19:
+
+| frame | ratio |
+|---|---|
+| 4 KB (one page — what a page VFS does) | 1.77x |
+| 64 KB | 1.91x |
+| 1 MB | 2.17x |
+| 4 MB | 3.21x |
+| whole file | **5.05x** |
+
+Applied to the ~6.87 GB index:
+
+| approach | download | on disk | needs a VFS |
+|---|---|---|---|
+| whole-file `.db.zst`, decompress once | **1.4 GB** | 6.87 GB | no |
+| 1 MB seekable frames, query in place | 3.2 GB | **3.2 GB** | **yes** |
+| 4 KB page frames, query in place | 3.9 GB | 3.9 GB | yes |
+
+So "keep it compressed and query it" trades **1.8 GB more download and a native extension**
+for 3.7 GB less flash. Decompression is not the reason to avoid it: measured **989 MB/s**,
+so 1.4 GB -> 6.87 GB is about **7 s of CPU plus ~23 s of writing, once per version**. After
+that `PRAGMA mmap_size` lets the OS page the file and RSS stays in the tens of MB.
+
+Decision: decompress once, query with stock SQLite. Revisit only if flash becomes the
+binding constraint — and if it does, the answer is 1 MB seekable frames, not page frames.
+
+Monthly updates do not pay it again: the text changes (1.57 GB, already plain), and a reused
+index needs no decompression because it never left.
+
 ### Do not compress twice
 
 `md_seg` is already zstd, so the artifact's deflate achieves ~1.0x on 19 % of the file and
