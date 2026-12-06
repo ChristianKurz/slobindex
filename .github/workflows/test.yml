@@ -71,12 +71,16 @@ jobs:
           for f in tests/test_*.py; do
             echo "::group::$f"
             # A hard per-file bound, so a file that never finishes is killed and named
-            # instead of silently eating the job (that happened twice).
-            if ! timeout 180 uv run pytest -q "$f"; then
-              rc=$?
-              [ "$rc" = 124 ] && echo "::error::$f timed out after 180s"
-              failed=1
-            fi
+            # instead of silently eating the job (that happened twice). `rc=$?` must be
+            # read on its own line: inside `if ! cmd`, $? is the status of the negation.
+            timeout 180 uv run pytest -q "$f"
+            rc=$?
+            case "$rc" in
+              0) ;;
+              5) echo "no tests selected in $f (marker filter) — ok" ;;
+              124) echo "::error::$f timed out after 180s"; failed=1 ;;
+              *) echo "::error::$f failed (exit $rc)"; failed=1 ;;
+            esac
             echo "::endgroup::"
           done
           exit $failed

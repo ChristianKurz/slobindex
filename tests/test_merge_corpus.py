@@ -49,7 +49,7 @@ def two_parts(tmp_path, monkeypatch):
         monkeypatch.setattr(bc.slobread, "Slob", lambda p, t=titles: FakeSlob(
             {k: page(k, v) for k, v in t.items()}))
         db = tmp_path / ("corpus-part-de-vol%s.db" % part)
-        bc.build(str(db), ["fake.slob"], "de", verbose=False)
+        bc.build(str(db), ["fake.slob"], "de", verbose=False, jobs=1)
         made.append(str(db))
     return made
 
@@ -153,8 +153,8 @@ def test_docs_and_articles_counts_stay_equal_across_shards(tmp_path, monkeypatch
     # Two DIFFERENT volumes that both carry the same canonical title. This is the real
     # de case: a title duplicated across parts makes articles (PRIMARY KEY) collapse it
     # while docs keeps both if the merge forgets the unique index on docs.key.
-    bc.build(str(part1), ["fake.slob"], "de", verbose=False, chunk_size=10)
-    bc.build(str(part2), ["fake.slob"], "de", verbose=False, chunk_size=10)
+    bc.build(str(part1), ["fake.slob"], "de", verbose=False, chunk_size=10, jobs=1)
+    bc.build(str(part2), ["fake.slob"], "de", verbose=False, chunk_size=10, jobs=1)
 
     out = tmp_path / "out"
     stats = mc.merge(str(tmp_path), str(out), verbose=False)

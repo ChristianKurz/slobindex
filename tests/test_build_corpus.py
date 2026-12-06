@@ -74,7 +74,7 @@ def slob(monkeypatch):
 def build(tmp_path, monkeypatch, slob, pages, dangling=()):
     slob(pages, dangling)
     db = tmp_path / "corpus-de.db"
-    return db, bc.build(str(db), ["fake.slob"], "de", verbose=False)
+    return db, bc.build(str(db), ["fake.slob"], "de", verbose=False, jobs=1)
 
 
 def test_duplicate_titles_collapse_to_one_article(tmp_path, monkeypatch, slob):
@@ -90,7 +90,7 @@ def test_duplicate_titles_collapse_to_one_article(tmp_path, monkeypatch, slob):
     monkeypatch.setattr(fake, "get", lambda b, i: ("text/html", page("Tiger", "Ein Tier.")))
 
     db = tmp_path / "c.db"
-    bc.build(str(db), ["fake.slob"], "de", verbose=False)
+    bc.build(str(db), ["fake.slob"], "de", verbose=False, jobs=1)
     con = sqlite3.connect(db)
     n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
     refs = con.execute("SELECT count(*) FROM refs").fetchone()[0]
@@ -178,7 +178,7 @@ def test_alias_records_the_redirect_surface_form(tmp_path, monkeypatch, slob):
 def test_build_is_idempotent_per_volume(tmp_path, monkeypatch, slob):
     pages = {"Katze": page("Katze", "Eine Katze.")}
     db, _ = build(tmp_path, monkeypatch, slob, pages)
-    bc.build(str(db), ["fake.slob"], "de", verbose=False)
+    bc.build(str(db), ["fake.slob"], "de", verbose=False, jobs=1)
     con = sqlite3.connect(db)
     n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
     con.close()
@@ -249,7 +249,7 @@ def test_shard_build_covers_every_article(tmp_path, monkeypatch):
     keys = []
     for shard in ((0, 2), (1, 2)):
         db = tmp_path / ("shard%d.db" % shard[0])
-        bc.build(str(db), ["fake.slob"], "de", verbose=False, chunk_size=3, shard=shard)
+        bc.build(str(db), ["fake.slob"], "de", verbose=False, chunk_size=3, shard=shard, jobs=1)
         con = sqlite3.connect(db)
         keys += [r[0] for r in con.execute("SELECT key FROM articles")]
         con.close()
@@ -260,7 +260,7 @@ def test_chunk_size_does_not_change_the_result(tmp_path, monkeypatch):
     pages = {"T%d" % n: page("T%d" % n, "Text %d." % n) for n in range(7)}
     monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
     a = tmp_path / "a.db"
-    bc.build(str(a), ["fake.slob"], "de", verbose=False, chunk_size=2)
+    bc.build(str(a), ["fake.slob"], "de", verbose=False, chunk_size=2, jobs=1)
     con = sqlite3.connect(a)
     got = sorted(r[0] for r in con.execute("SELECT key FROM articles"))
     con.close()
