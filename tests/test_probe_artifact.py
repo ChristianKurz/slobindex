@@ -92,3 +92,23 @@ def test_report_surfaces_the_table_list(tmp_path):
     tables = next(rows for label, rows, _e in pa.report(str(whole)) if label == "tables")
     assert ("table", "articles") in tables
     assert ("table", "meta") in tables
+
+
+def test_sparse_copy_inflates_a_deflated_member(tmp_path):
+    """CI may deflate the artifact (compression-level > 0); the probe must still slice it."""
+    data = _db_bytes(tmp_path)
+    z = tmp_path / "art-deflated.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("corpus-part-de-vol01-s1.db", data)
+    dest = tmp_path / "sparse.db"
+    with zipfile.ZipFile(z) as zf:
+        info = zf.infolist()[0]
+        assert info.compress_type == zipfile.ZIP_DEFLATED
+        written, total = pa.sparse_copy(zf, info.filename, str(dest), 4096)
+    assert total == len(data)
+    assert 0 < written <= 4096
+    assert dest.stat().st_size == len(data)
+    whole = tmp_path / "whole.db"
+    whole.write_bytes(data)
+    labels = {label: rows for label, rows, err in pa.report(str(whole))}
+    assert labels["user_version"] == [(3,)]

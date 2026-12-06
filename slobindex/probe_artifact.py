@@ -1,8 +1,9 @@
 """Inspect a CI corpus artifact without downloading it.
 
-A merged dewiki corpus is ~35 GB and a single part is ~1 GB. Both are far more than a
-sanity check needs, so this reads the artifact's ZIP by HTTP Range requests and feeds
-SQLite a *sparse* file holding only a prefix of the real database.
+A merged dewiki corpus is several GB and a single part is ~1 GB. Both are far more than a
+sanity check needs, so this reads the artifact's ZIP by HTTP Range requests (inflating
+just enough when CI deflated it) and feeds SQLite a *sparse* file holding only a prefix
+of the real database.
 
 What that buys, measured on `corpus-part-de-vol03-s1` (1025 MB) with a 16 MB prefix:
 20 range requests, 22 s, and `PRAGMA user_version`, the page geometry, the full table
@@ -26,6 +27,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 API = "https://api.github.com"
 UA = "slobindex-probe/1.0"
@@ -145,23 +147,40 @@ def member_data_offset(archive, name):
 
 
 def sparse_copy(archive, name, dest, prefix_bytes):
-    """Write the first `prefix_bytes` of a stored member into a sparse `dest` file."""
+    """Write the first `prefix_bytes` of a member into a sparse `dest` file.
+
+    Handles both ZIP layouts: stored (copy) and deflated (inflate the stream just far
+    enough). Whether an artifact is compressed is a CI setting, and the project has used
+    both, so the probe must not care.
+    """
     info = archive.getinfo(name)
-    if info.compress_type != zipfile.ZIP_STORED:
-        raise ValueError("%s is deflated; only stored members can be sliced" % name)
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError("%s: unsupported compression %d" % (name, info.compress_type))
     with open(dest, "wb") as f:
         f.truncate(info.file_size)          # sparse: the rest reads as zeros
     archive.fp.seek(member_data_offset(archive, name))
-    left = min(prefix_bytes, info.file_size)
+    want = min(prefix_bytes, info.file_size)
     written = 0
     with open(dest, "r+b") as f:
-        while left > 0:
-            chunk = archive.fp.read(min(1 << 20, left))
-            if not chunk:
-                break
-            f.write(chunk)
-            left -= len(chunk)
-            written += len(chunk)
+        if info.compress_type == zipfile.ZIP_STORED:
+            while written < want:
+                chunk = archive.fp.read(min(1 << 20, want - written))
+                if not chunk:
+                    break
+                f.write(chunk)
+                written += len(chunk)
+        else:
+            inflater = zlib.decompressobj(-15)
+            left = info.compress_size
+            buf = b""
+            while len(buf) < want and left > 0:
+                chunk = archive.fp.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                buf += inflater.decompress(chunk)
+            written = min(len(buf), want)
+            f.write(buf[:written])
     return written, info.file_size
 
 
