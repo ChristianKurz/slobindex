@@ -175,19 +175,65 @@ Conclusions, so nobody re-runs this:
 - Level-19 compression costs ~35 MB of working memory on a 30 MB segment, so 4 workers
   stay well under the phone's budget.
 
-### Phase 3 — the chunk-assignment build (your 4-step plan)
+### Phase 3 — chunked distribution (revised after measuring)
 
-6. **`plan` job** produces the global `chunk_assign.tsv` (chunk_id, key, page_id, rank)
-   from pageviews, ordered, cut into ~200 MB chunks. This is the single source of truth;
-   it also fixes the per-volume-locality bug (popularity must be global).
-   - **Exit:** an offline test asserts shard/chunk boundaries are contiguous in rank.
+Measured on build #33 (de, dump 20261101): **1 135 600 articles, 8.44 GB on disk,
+7 432 bytes/article**, 6 257 954 popularity titles.
 
-7. **`build` job** (one per chunk, parallel): reads its chunk's articles, converts
-   (pandoc), solid-compresses into `chunk-<id>.db`, uploads for handoff.
-   - **Exit:** N parallel chunk files re-assemble exactly; chunk size ≈ 200 MB.
+| chunk target | articles/chunk | chunks |
+|---|---|---|
+| 200 MB | ~26 900 | **42** |
+| 500 MB | ~67 300 | 16 |
+| 1800 MB (today) | ~242 200 | 4 |
 
-8. **`assemble` job** concatenates in rank order, drops `fts_stage`, writes the manifest.
-   - **Exit:** `docs == articles`, order follows popularity, one corpus-file per lang.
+**What changes from the original 4-step plan, and why.** The plan said "one build job per
+chunk, reads its chunk's articles". That is not feasible on a hosted runner: popularity
+is global, so almost every chunk needs articles from *all three* volumes (13 GB of slobs
+each), and 12 parallel jobs would need ~156 GB against 92 GB of disk. Building stays
+**volume-major** (each job opens one 4.2 GB volume); chunking moves to the assemble step,
+which sees the whole corpus.
+
+Two things this fixes for real:
+
+- Today's `split -b 1800M` cuts the file at a **byte boundary**, which can land inside a
+  solid segment, i.e. mid-article. Cutting at article boundaries costs nothing and makes
+  "the first chunk holds the top N articles" exactly true.
+- Chunk identity becomes an artifact (`chunk_assign.tsv`) instead of an accident of file
+  size, which is what dated chunk versions (Phase 6) need.
+
+**Steps**
+
+6. **`plan`** (already exists) gains a global rank list: `title -> rank` from the
+   pageviews file, ties broken by folded title so it is deterministic for a dump+month.
+   Emitted as `rank.tsv` and uploaded (a few MB), not `chunk_assign.tsv` yet — exact
+   chunk boundaries need real sizes.
+
+7. **`volume` + `merge`** stay as they are: parts carry `pop`, the merge orders by
+   `pop DESC, key` and VACUUMs. No change, no new failure modes.
+
+8. **`assemble`** (new job, after merge) does the chunking:
+   - walks `articles` in rank order, re-segments in that order (so a chunk is a
+     contiguous rank range), and writes `chunk-NN.db` files of ~200 MB with
+     `articles` + `md_seg` for that range;
+   - writes a small `spine.db` with `refs`, `aliases`, `docs`, `edges`, `meta` and a
+     `chunks(id, key_from, key_to, rank_from, rank_to, bytes, sha256)` table, so a reader
+     can resolve a title to a chunk it may not have downloaded;
+   - writes `chunk_assign.tsv` (chunk_id, key, rank, seg, off, len) — the single source
+     of truth the reader and Phase 6 both use.
+   - Exit: `sum(chunk bytes) + spine == merged size` and every article appears in exactly
+     one chunk.
+
+   Cost: re-segmenting is a full zstd-19 pass over 8.44 GB. At the measured ~4.3x ratio
+   and level-19 speed that is ~15-20 min on one core, or ~5 min across four — inside the
+   job even with the merge's VACUUM already paid.
+
+**Open question to settle before implementing #8:** are chunks *standalone SQLite files*
+(a reader can open chunk 7 and read its articles) or *byte ranges of one file* (an
+article is readable only once the whole file is present)? Standalone is what makes
+Phase 6 ("attach the newest chunks, fall back to older ones") work at all, and it is the
+design above. Byte ranges are simpler and match today's artifact layout, but then a
+partial download cannot serve any article until the file is whole — which defeats the
+point of chunking for a phone.
 
 ### Phase 4 — distribution
 
@@ -215,8 +261,11 @@ Conclusions, so nobody re-runs this:
 
 ```
 1 ─ 2 ──> 3 ─ 4 ─> 5 ─ 6 ─ 7 ─ 8 ──> 9 ──> 10 ─> 11
-      (stabilise)   (pandoc)      (chunk build)  (dist)   (wikidata) (versioned chunks)
+      (stabilise)   (pandoc)      (chunks)      (dist)   (wikidata) (versioned chunks)
 ```
+
+Phase 3 keeps the volume-major build (6, 7) and adds the chunking step (8) after the
+merge, because a chunk-major build would need every volume's slob in every job.
 
 Phases 6–11 need `page_id`, which arrives in Phase 3 (the dump reader). Phases 1–2 are
 independent and deliver value immediately; Phase 3 is the step that unblocks the rest.
