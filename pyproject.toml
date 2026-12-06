@@ -17,7 +17,7 @@ build = ["zstandard>=0.22", "beautifulsoup4>=4.12", "markdownify>=0.11", "lxml>=
 # what the viewer needs to render articles
 viewer = ["markdown>=3.5"]
 vectors = ["numpy"]
-dev = ["pytest>=8", "ruff>=0.6", "ty>=0.1"]
+dev = ["pytest>=8", "ruff>=0.6", "ty>=0.1", "pyyaml>=6"]
 all = ["slobindex[build,viewer,vectors,dev]"]
 
 [project.scripts]
