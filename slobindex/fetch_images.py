@@ -48,9 +48,13 @@ UA = "slobindex/1.0 (+https://github.com/ChristianKurz/slobindex)"
 # The path up to the file name is stable; the "NNNpx-" segment and the query are not.
 _THUMB = re.compile(r"/thumb(/(?:[0-9a-f]/[0-9a-f]{2})/[^/]+)/[^/]+$", re.I)
 MAX_PX = 400      # phone screens: 400 CSS px is already 2x on a typical phone
-# Wikimedia only serves a fixed ladder of thumbnail widths and answers HTTP 400
-# ("Use thumbnail sizes listed on …") for anything else. Measured on this mirror:
-THUMB_LADDER = (40, 60, 120, 250, 330, 500, 960)
+# Wikimedia serves a fixed ladder of thumbnail widths and answers HTTP 400 ("Use thumbnail
+# sizes listed on …") for anything else. Measured 2026-12-06 on upload.wikimedia.org by
+# requesting 20..2560px of one file: only these returned 200. 640, 1024, 1280 and 1600 are
+# rejected outright, so "just ask for the width you want" does not work, and 1920 — the widest
+# rendition available — matters because encoding from a wider source and downscaling beat
+# encoding at the display width (SSIMULACRA2 +13 at equal bytes, see PLAN.md).
+THUMB_LADDER = (40, 60, 120, 250, 330, 500, 960, 1920)
 
 
 def ladder_width(want):

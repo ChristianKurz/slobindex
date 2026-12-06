@@ -7,7 +7,8 @@ corrections of earlier claims of mine that turned out to be wrong.
 ## Where it stands
 
 German Wikipedia, dump 2026-11-01: **5,147,202 articles**, 8.44 GB on disk, ~1,640 bytes
-per article, 4.95 GB as the current artifact. 222 tests, ruff clean, one branch (`main`).
+per article, 4.95 GB as the current artifact (index `.db.zst` + text `.db`). 247 tests, ruff
+clean, one branch (`main`).
 
 | part | per article | total | share |
 |---|---|---|---|
@@ -15,30 +16,27 @@ per article, 4.95 GB as the current artifact. 222 tests, ruff clean, one branch 
 | FTS5 index of the first 1500 chars | ~1,073 B | ~5.5 GB | 65 % |
 | everything else (docs, refs, articles, edges, indexes) | ~262 B | ~1.35 GB | 16 % |
 
-**Not yet shipped.** The last full build's markdown may be corrupt: every part numbered its
-solid segments from 0 and the merge copied them unshifted, so a second part's segments were
-dropped and its articles decoded another part's bytes. Reproduced on two real shards (120
-articles, one segment, wrong bodies). Fixed, with two invariants that fail loudly; a build
-is running to confirm and to tell us whether earlier artifacts were affected.
+The build path is 12 volume-aligned shards → merge; the merge builds the FTS from `md_seg`
+and splits index from text. Solid segments were numbered from 0 in *every* part, and the
+merge copied them unshifted, so a second part's segments were dropped and its articles decoded
+another part's bytes (reproduced on two real shards). Fixed with a per-part shift plus two
+invariants that fail loudly; build #42 re-runs the shards on that code, and its merge has not
+run yet — until it does, the fix is verified on 120 articles, not on 5.1 million.
 
 ## Next
 
-1. **Confirm the merge fix at full scale** (build in flight) — green merge, ~5 GB artifact,
-   segment count and byte-range tiling invariants passing.
-2. **Split index from text** (1–2 days). `merge` writes `corpus-<lang>-index.db`
-   (refs, docs, edges, fts, meta, dict) and `corpus-<lang>-text.db` (articles pointer +
-   md_seg). A monthly text refresh then costs 1.57 GB instead of 4.95 GB and rebuilds
-   nothing. Needs one schema change: the FTS must be keyed by `docs.id`, not
-   `articles.rowid` — the rowid is a storage position, so rebuilding the text would
-   silently break search, which is exactly the coupling that already bit the viewer.
-   Prototyped: an index built from one layout drove correct reads into a text file
-   re-segmented in a different order at different offsets. Both files record their dump
-   date, so a mixed-vintage pair is reported rather than silently used.
-3. **Ship the two files as artifacts** — text as-is (already zstd inside), index compressed
-   once. Download ~3.1 GB; the reader decompresses the index once (~7 s of CPU, 989 MB/s)
-   and queries with stock SQLite.
-4. **English** (~1 day of CI work) — 7 volumes / 27.1 GB of slobs, 7.3 M articles
-   → ~11.8 M corpus entries *(estimate)*, ~20 GB on disk, ~49 shards instead of 12.
+1. **Settle the image rendition, then build the store.** A width sweep is in flight (330 /
+   960 / 1920 px sources, JXL at -d2/4/6 and JPEG at q30/q60, all scored with SSIMULACRA2 at
+   330 px against a 1920 px reference). It has to answer two numbers: the bytes needed to
+   match the plan's score, and the best score available at a fixed byte budget. Those pick the
+   rendition; then the pipeline is fetch → recompress → `images.db` plus a capped, evictable
+   `images-cache.db` for on-demand fetches.
+2. **Confirm the merge fix at full scale** — build #42's 12 shards are green; the merge that
+   proves segment tiling at 5.1 M articles has not run.
+3. **English** (~1 day of CI work) — 7 volumes / 27.1 GB of slobs, 7.3 M articles →
+   ~11.8 M corpus entries *(estimate)*, ~20 GB on disk, 20 shards instead of 12.
+4. **Recall check at 800 vs 1500 indexed chars** — worth ~6 GB on en, so it should be
+   measured, not guessed.
 
 ## Decisions, with the measurement that decided each
 
@@ -111,6 +109,12 @@ Recorded because they were stated confidently and were wrong:
 - "the merge is verified". It was not: nothing checked that segments survived, and they
   did not.
 - "popularity ordering gives query locality". Nothing reads `pop` at query time.
+- "q30 at 330 px is enough on a phone". SSIMULACRA2 puts it at 49.4, i.e. clearly damaged.
+  The first JXL comparison said otherwise (JXL *worse* at 2x the bytes) because it scored a
+  330 px JPEG against a 500 px JXL judged by plain SSIM and, worse, against a 500 px reference
+  that was itself one of the candidates.
+- "Wikimedia serves 40/60/120/250/330/500/960 px". It also serves 1920, and refuses 640,
+  1024, 1280 and 1600 outright.
 
 ## Later
 
@@ -127,10 +131,16 @@ Recorded because they were stated confidently and were wrong:
 
 Goal: a reader should see the visuals without a network, and a slightly blurry picture
 is enough on a phone. Existing groundwork in `fetch_images.py`: a separate `images.db`
-(`url_key, url, mime, width, height, bytes`), a thumbnail ladder (Wikimedia only serves
-40/60/120/250/330/500/960 px and answers HTTP 400 otherwise), `shrink_url()` to ask for a
+(`url_key, url, mime, width, height, bytes`), a thumbnail ladder, `shrink_url()` to ask for a
 smaller rendition, and a viewer that rewrites `<img src>` to the local store when the key is
 present.
+
+**The ladder is shorter than it looks.** Measured 2026-12-06 by asking one Commons file for
+every width from 20 to 2560 px: only **40, 60, 120, 250, 330, 500, 960, 1920** were served;
+640, 1024, 1280 and 1600 came back HTTP 400 ("use thumbnail sizes listed on …"). So the width
+cannot be chosen freely — and 1920, the widest one, turns out to matter (next section). The
+host also throttles hard: probes spaced 0.15 s apart got 429s, which is why the CI download
+sleeps 1.2 s between images and backs off on 429 rather than retrying at once.
 
 ### There *is* a per-image popularity file
 
@@ -179,8 +189,49 @@ So: **~19 % of articles get their lead image — and that is 94 % of what people
 read.** Without the recompression step the same 8 GB covers 4.4 %, which is the argument for
 doing it.
 
+### Resolution beats quality-per-pixel (measured)
+
+Scored with **SSIMULACRA2** (the metric the JPEG XL authors use: 0-100, ~90 reads as visually
+indistinguishable, ~50 as clearly damaged), 38 real images, everything judged at the 330 px a
+phone renders:
+
+| pipeline | bytes | score |
+|---|---|---|
+| 330 px JPEG q30 — the plan | 8.6 KB | **49.4** |
+| 500 px JXL `-d6`, decoded and downscaled to 330 | 9.0 KB | **62.5** |
+| 500 px JXL `-d2`, same | 16.4 KB | 70.4 |
+
+Same bytes, **+13 points** for spending them on *more pixels* instead of on finer pixels.
+That is the srcset argument: a wider image, downscaled by the compositor, averages its own
+artefacts away. So a rendition should be **wider than its display size**, and the store
+should encode at, say, 660-960 px for a 330 CSS px slot rather than at exactly 330.
+
+It also says the plan's quality knob was set too low: **q30 at 330 px scores 49.4, "clearly
+damaged"**. Whatever format wins, that number is not shippable.
+
+### JXL truncation: dead with stock tooling
+
+The attractive idea — ship a prefix, let the decoder render low quality, fetch the rest later
+— does not work with anything we can install. `djxl` refuses a truncated codestream outright:
+
+```
+e is truncated (total bytes: 11735, processed bytes: 11735)
+and --allow_partial_files is not present.
+```
+
+and the Ubuntu `libjxl-tools` build offers no such flag. The format supports progressive
+decoding; the *tooling* does not. (The JXL project's own byte-by-byte demo runs `jxl-rs` in
+WebAssembly, which is how they sidestep this.) A browser handed a prefix would need to be
+assumed to render nothing, and Chrome's behaviour is unverified. So "get the remaining bytes
+later" is only implementable by owning the decoder, or by fetching a *bigger rendition* from
+Wikimedia on demand — which is the original on-demand design, not a new one.
+
 ### Design
 
+0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
+   wide, scored at 330, because bytes spent on resolution beat bytes spent on quality per
+   pixel (table above). The store can re-encode to any width; the *source* width is limited to
+   the observed ladder.
 1. **Select by byte budget, not by file count.** Image sizes differ by orders of magnitude,
    so "top 30 % of files" could be 5 % or 80 % of the bytes. Rank by popularity and take
    until a budget is reached (8 GB would be comparable to the whole text).

@@ -63,11 +63,14 @@ jobs:
           from ssimulacra2 import compute_ssimulacra2
 
           DISPLAY   = 330                      # what a phone renders
-          WIDTHS    = (330, 640, 1024)         # candidate sources, all judged at DISPLAY
-          REF_WIDTH = 1600                     # ground truth: the largest source we can get
+          # Wikimedia serves a fixed ladder and answers 400 for anything else: measured
+          # from 20 to 2560px, only these returned 200. 1920 is the widest thumb available.
+          WIDTHS    = (330, 960, 1920)         # candidate sources, all judged at DISPLAY
+          REF_WIDTH = 1920                     # ground truth: the widest thumb there is
           DISTS     = ("2", "4", "6")          # JXL distances
           JQ        = (30, 60)                 # JPEG qualities, for the no-new-format comparison
           UA        = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
+          API_GAP   = 1.2                      # seconds between downloads
           urls      = json.load(open("tests/data/jxl-sample.json"))
           work      = tempfile.mkdtemp()
           os.makedirs("jxl-sample", exist_ok=True)
@@ -80,18 +83,20 @@ jobs:
               dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
               if os.path.exists(dest):
                   return open(dest, "rb").read()
-              for attempt in range(5):
+              for attempt in range(6):
                   try:
-                      d = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
+                      d = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=90).read()
                       open(dest, "wb").write(d)
-                      time.sleep(0.1)
+                      time.sleep(API_GAP)      # Wikimedia throttles bursts per client
                       return d
                   except urllib.error.HTTPError as e:
+                      if e.code == 400:        # off-ladder width: a real answer, not a retry
+                          return None
                       if e.code not in (429, 500, 502, 503, 504):
                           return None
-                      time.sleep(2 ** attempt)
+                      time.sleep(8 * (attempt + 1))
                   except Exception:
-                      time.sleep(1)
+                      time.sleep(2)
               return None
 
           def load(u):
@@ -106,7 +111,7 @@ jobs:
           def load_ref(u):
               """Largest source we can actually get: Wikimedia refuses to upscale, so a
               fixed 1600px request 404s or silently returns the original."""
-              for w in (REF_WIDTH, 1280, 1024):
+              for w in (REF_WIDTH, 960, 500):
                   im = load(at_width(u, w))
                   if im is not None and im.width >= 640:
                       return im
@@ -143,7 +148,7 @@ jobs:
               return {"bytes": len(buf.getvalue()), "png": small}
 
           rows, skipped = [], 0
-          for n, u in enumerate(urls, 1):
+          for n, u in enumerate(urls[:30], 1):          # 30 x 3 widths x 5 encoders
               big = load_ref(u)                           # ground truth first
               if big is None:
                   skipped += 1
@@ -172,10 +177,15 @@ jobs:
                       cell["jpeg"][str(q)] = {"bytes": r["bytes"], "score": score(refp, r["png"])}
                   row["wide"][str(w)] = cell
               rows.append(row)
-              best = {w: (row["wide"][w]["jxl"].get("6", {}).get("score")) for w in row["wide"] if row["wide"][w]}
-              print("  %2d/%d ref %dx%d  jxl-d6 at 330/640/1024: %s"
-                    % (n, len(urls), big.width, big.height,
-                       " ".join("%.1f" % best[w] if best[w] is not None else "  -" for w in (330, 640, 1024))))
+              cells = row["wide"]
+              shown = []
+              for w in WIDTHS:
+                  cell = cells.get(str(w))
+                  score6 = cell["jxl"]["6"]["score"] if cell and "6" in cell["jxl"] else None
+                  shown.append("%5.1f" % score6 if score6 is not None else "  n/a")
+              print("  %2d/%d ref %dx%d  jxl-d6 at %s: %s"
+                    % (n, len(urls[:30]), big.width, big.height, "/".join(map(str, WIDTHS)),
+                       " ".join(shown)))
 
           def mean(xs):
               xs = [x for x in xs if x is not None]
@@ -238,8 +248,8 @@ jobs:
                               continue
                           b = mean(x["bytes"] for x in g)
                           s2 = mean(x["score"] for x in g)
-                          cands.append((abs(b - budget) / budget, "%-4s %4dpx %-4s -%s"
-                                        % (name, w, "", d).replace("  -", "-"), b, s2))
+                          cands.append((abs(b - budget) / budget,
+                                        "%s %dpx -d%s" % (name, w, d), b, s2))
               for ratio, lbl, b, s2 in sorted(cands)[:4]:
                   print("    %-24s %6.1f KB  score %5.1f" % (lbl, b / 1024, s2))
           json.dump({"rows": rows, "skipped": skipped}, open("jxl-truncation.json", "w"), indent=1)
