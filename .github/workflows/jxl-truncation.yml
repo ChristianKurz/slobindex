@@ -51,68 +51,64 @@ jobs:
           echo "--- cjxl: progressive / grouping options ---"
           cjxl --help 2>&1 | grep -i -E "progressive|group|responsive" || echo "(none named)"
 
+      - name: Cache the sample images
+        id: sample
+        uses: actions/cache@v6
+        with:
+          path: jxl-sample
+          # keyed by the committed list, so a changed sample re-fetches and an unchanged
+          # one runs without touching Wikimedia at all
+          key: jxl-sample-${{ hashFiles('tests/data/jxl-sample.json') }}
+
       - name: Measure
-        env:
-          COUNT: ${{ inputs.count }}
         run: |
           set -euo pipefail
           uv run --with pillow --with scikit-image python - <<'PY'
-          import io, json, os, subprocess, tempfile, urllib.parse, urllib.request
+          import hashlib, io, json, os, subprocess, tempfile, time, urllib.error, urllib.request
           import numpy as np
           from PIL import Image
           from skimage.metrics import structural_similarity as ssim
 
-          N       = int(os.environ.get("COUNT", "50"))
           DISPLAY = 330
           Q       = 30
           DISTS   = ("1", "2", "3", "4", "6")
-          API     = "https://de.wikipedia.org/w/api.php"
           UA      = {"User-Agent": "slobindex/1.0 (offline wikipedia research)"}
-
-          def api(**p):
-              p.update(format="json", formatversion="2")
-              with urllib.request.urlopen(urllib.request.Request(
-                      API + "?" + urllib.parse.urlencode(p), headers=UA), timeout=60) as r:
-                  return json.load(r)
-
-          def batches(seq, n):
-              for i in range(0, len(seq), n):
-                  yield seq[i:i + n]
+          urls    = json.load(open("tests/data/jxl-sample.json"))
 
           def score(ref, img):
               if img.size != ref.size:
                   img = img.resize(ref.size, Image.LANCZOS)
               return float(ssim(np.asarray(ref), np.asarray(img), channel_axis=2, data_range=255))
 
-          # --- gather raster images from random articles until we have enough ---
-          files, scanned = [], 0
-          while len(files) < N * 2 and scanned < 400:
-              titles = [x["title"] for x in api(action="query", list="random", rnnamespace="0",
-                                                rnlimit="20")["query"]["random"]]
-              scanned += len(titles)
-              for c in batches(titles, 20):
-                  for page in api(action="query", prop="images", imlimit="max",
-                                  titles="|".join(c))["query"]["pages"]:
-                      files += [i["title"] for i in page.get("images", [])
-                                if i["title"].lower().endswith((".jpg", ".jpeg", ".png"))]
-              files = list(dict.fromkeys(files))
-          print("scanned %d articles, found %d raster images" % (scanned, len(files)))
-
-          urls = []
-          for c in batches(files, 20):
-              for page in api(action="query", prop="imageinfo", iiprop="url",
-                              iiurlwidth="500", titles="|".join(c))["query"]["pages"]:
-                  for ii in page.get("imageinfo", []):
-                      u = ii.get("thumburl")
-                      if u and u.startswith("https://upload.wikimedia.org/"):
-                          urls.append(u)
-          urls = list(dict.fromkeys(urls))[:N]
-          print("images to measure: %d" % len(urls))
+          # The sample is fixed and committed, so its bytes are fetched once and reused: a
+          # 429 from Wikimedia used to kill the run, and a changing sample made results
+          # incomparable between runs.
+          os.makedirs("jxl-sample", exist_ok=True)
+          def fetch(u):
+              dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
+              if os.path.exists(dest):
+                  return open(dest, "rb").read()
+              for attempt in range(5):
+                  try:
+                      d = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
+                      open(dest, "wb").write(d)
+                      time.sleep(0.1)
+                      return d
+                  except urllib.error.HTTPError as e:
+                      if e.code != 429:
+                          raise
+                      time.sleep(2 ** attempt)
+                  except Exception:
+                      break
+              return None
+          print("sample: %d committed URLs" % len(urls))
 
           work, rows, djxl_note = tempfile.mkdtemp(), [], None
           for n, u in enumerate(urls, 1):
+              src = fetch(u)
+              if src is None:
+                  print("  skip (fetch failed)"); continue
               try:
-                  src = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
                   im = Image.open(io.BytesIO(src)).convert("RGB")
               except Exception as e:
                   print("  skip (%s)" % type(e).__name__); continue
