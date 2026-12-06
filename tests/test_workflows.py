@@ -132,7 +132,8 @@ def test_pageviews_are_decompressed_in_parallel_and_filtered_once():
     assert "Install pbzip2" in steps, "without it the stage runs on one core"
     run = steps["Fetch pageviews"]["run"]
     assert "pbzip2 -dc" in run              # parallel decompression
-    assert "-p \"$(nproc)\"" in run         # ... on every core
+    # attached, not "-p N": pbzip2 1.1.13 rejects a detached argument
+    assert '-p"$(nproc)"' in run            # ... on every core
     assert "--stdin" in run                 # our filter reads decompressed bytes
     assert "--langs \"$langs\"" in run      # one pass for all languages
     assert "--print-url" in run             # the URL is built in one place
@@ -168,3 +169,27 @@ def test_the_smoke_build_merges_its_single_part():
     assert "merge_corpus" in run
     assert "--limit 500" in run
     assert "--jobs 1" in run, "--limit is per worker; one worker keeps the selection exact"
+
+
+def test_pageviews_are_cached_and_the_fetch_is_skipped_on_a_hit():
+    """Downloading and decompressing 3.86 GB is the whole cost of the planning stage.
+
+    The extract is 64 MB and immutable for a finished month, so it is cached; the fetch
+    step must then be conditional, or a hit would redo the work anyway.
+    """
+    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
+    steps = doc["jobs"]["plan"]["steps"]
+    cache = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+    assert cache, "no cache step in the plan job"
+    assert "views" in cache[0]["with"]["path"]
+    key = cache[0]["with"]["key"]
+    assert "PAGEVIEWS_MONTH" in key, "the key must follow the month, or a new month reuses old data"
+    assert "lang" in key, "de-only and de+en extracts differ and must not share an entry"
+    fetch = [s for s in steps if s.get("name") == "Fetch pageviews"]
+    assert fetch and "cache-hit" in fetch[0]["if"], "the fetch must skip on a cache hit"
+
+
+def test_pbzip2_gets_its_processor_count_attached():
+    """`pbzip2 -p 4` fails: 1.1.13 cannot parse a detached argument (it cost a whole run)."""
+    run = _step("plan", "Fetch pageviews")
+    assert 'pbzip2 -dc -p"$(nproc)"' in run
