@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import io, json, os, urllib.request, zipfile
+          import io, json, os, subprocess, urllib.request, zipfile
           tok = os.environ["GH_TOKEN"]
           dest = os.environ["DEST"]
           def api(path):
@@ -96,13 +96,16 @@ jobs:
                   break
           else:
               raise SystemExit("no pandoc binary in the nightly archive")
-          os.chmod(os.path.join(bin_dir, "pandoc"), 0o755)
+          binary = os.path.join(bin_dir, "pandoc")
+          os.chmod(binary, 0o755)
           print("bin dir:", bin_dir)
+          # A step cannot read its own outputs (they are rendered when the step starts),
+          # so the version is printed here rather than in a later shell line.
+          print(subprocess.run([binary, "--version"], capture_output=True, text=True
+                               ).stdout.splitlines()[0])
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write("dir=%s\n" % bin_dir)
           PY
-          ls -la "${{ steps.nightly.outputs.dir }}"
-          "${{ steps.nightly.outputs.dir }}/pandoc" --version | head -2
 
       - name: Our converter tests against the nightly
         env:
