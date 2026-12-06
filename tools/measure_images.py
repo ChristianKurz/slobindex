@@ -32,8 +32,8 @@ import time
 import urllib.error
 import urllib.request
 
-from PIL import Image
-from ssimulacra2 import compute_ssimulacra2
+# Imported lazily inside the functions that need them: the pure helpers here (width rewriting,
+# score interpolation) are unit tested without Pillow, ssimulacra2 or libjxl installed.
 
 DISPLAY = 330                      # what a phone renders
 WIDTHS = (330, 960, 1920)          # candidate sources, all judged at DISPLAY
@@ -80,6 +80,8 @@ class Cache:
         return None
 
     def image(self, url):
+        from PIL import Image
+
         path = self.fetch(url)
         if path is None:
             return None
@@ -99,19 +101,25 @@ def largest_source(cache, url):
 
 
 def at_display(im, size):
+    from PIL import Image
+
     return im if im.size == size else im.resize(size, Image.LANCZOS)
 
 
 def score(reference_png, candidate_png):
+    from ssimulacra2 import compute_ssimulacra2
+
     return float(compute_ssimulacra2(reference_png, candidate_png))
 
 
-def encode_jxl(src, distance, tag, work, size, progressive=True):
+def encode_jxl(src, distance, tag, work, size, progressive=True):  # noqa: D401
     """cjxl from a local file, decode, then downscale the way a compositor would.
 
     Progressive output is what makes a truncated file meaningful (LF first, then passes), so
     ask for it — but the flag is not in every cjxl build, so fall back rather than fail.
     """
+    from PIL import Image
+
     jp = os.path.join(work, tag + ".jxl")
     flags = ["cjxl", "-d", distance, "-e", "4", src, jp]
     if progressive:
@@ -135,6 +143,9 @@ def encode_jxl(src, distance, tag, work, size, progressive=True):
 
 def encode_jpeg(src, quality, tag, work, size):
     """Encoded at the source resolution, then downscaled — the srcset arrangement."""
+
+    from PIL import Image
+
     im = Image.open(src).convert("RGB")
     png = os.path.join(work, tag + "_d.png")
     with open(os.path.join(work, tag + ".jpg"), "wb") as f:

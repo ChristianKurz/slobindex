@@ -131,6 +131,70 @@ def decode_prefix(lib, data, detail="passes"):
         lib.JxlDecoderDestroy(dec)
 
 
+def luma(im):
+    """Rec. 601 luma as a float array, in 0..255."""
+    import numpy as np
+    a = np.asarray(im.convert("RGB"), dtype=np.float32)
+    return a @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+
+def _box(a, k):
+    """Separable box blur via cumulative sums (no scipy on Termux)."""
+    import numpy as np
+    pad = k // 2
+    for axis in (0, 1):
+        a = np.moveaxis(a, axis, 0)
+        n = a.shape[0]
+        flat = a.reshape(n, -1)
+        c = np.concatenate([np.zeros((1, flat.shape[1]), flat.dtype),
+                            np.cumsum(flat, axis=0)])          # (n+1, m) prefix sums
+        idx = np.arange(n)
+        lo = np.maximum(idx - pad, 0)
+        hi = np.minimum(idx + pad + 1, n)
+        blurred = (c[hi] - c[lo]) / (hi - lo)[:, None]
+        a = np.moveaxis(blurred.reshape(a.shape), 0, axis)
+    return a
+
+
+def ssim_luma(ref, cand, window=8):
+    """Mean SSIM on luma with a box window. Not SSIMULACRA2, but it needs nothing but numpy,
+    which matters because the phone cannot build scipy — the exact metric runs in CI."""
+    import numpy as np
+    x, y = luma(ref), luma(cand)
+    if x.shape != y.shape:
+        from PIL import Image
+        y = luma(Image.fromarray(y.astype(np.uint8)).resize((x.shape[1], x.shape[0])))
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    mx, my = _box(x, window), _box(y, window)
+    sxx = _box(x * x, window) - mx * mx
+    syy = _box(y * y, window) - my * my
+    sxy = _box(x * y, window) - mx * my
+    num = (2 * mx * my + c1) * (2 * sxy + c2)
+    den = (mx * mx + my * my + c1) * (sxx + syy + c2)
+    return float(np.mean(num / den))
+
+
+def psnr(ref, cand):
+    import numpy as np
+    x, y = luma(ref), luma(cand)
+    if x.shape != y.shape:
+        from PIL import Image
+        y = luma(Image.fromarray(y.astype(np.uint8)).resize((x.shape[1], x.shape[0])))
+    mse = float(np.mean((x - y) ** 2))
+    return float("inf") if mse == 0 else 10 * np.log10(255.0 ** 2 / mse)
+
+
+def score_like(reference_png, candidate_png):
+    """Best metric available here: SSIMULACRA2 if installed, else SSIM + PSNR."""
+    from PIL import Image
+    ref, cand = Image.open(reference_png), Image.open(candidate_png)
+    try:
+        from ssimulacra2 import compute_ssimulacra2
+        return "SSIMULACRA2 %.1f" % compute_ssimulacra2(reference_png, candidate_png)
+    except Exception:
+        return "SSIM %.4f  PSNR %.1fdB" % (ssim_luma(ref, cand), psnr(ref, cand))
+
+
 def to_png(raw, size, path):
     from PIL import Image
     w, h = size
@@ -179,14 +243,10 @@ def main():
         line = "  %6d bytes (%.0f%%)  %-4s  %s" % (
             budget, 100.0 * budget / total, "%dx%d" % size if size[0] else "?", note)
         if made and ref is not None:
-            try:
-                from PIL import Image
-                from ssimulacra2 import compute_ssimulacra2
-                small = os.path.join(a.outdir, "cmp-%d.png" % budget)
-                Image.open(made).resize(ref.size).save(small)
-                line += "   SSIMULACRA2 %.1f" % compute_ssimulacra2(a.reference, small)
-            except ImportError:
-                line += "   (pip install ssimulacra2 for scores)"
+            from PIL import Image
+            small = os.path.join(a.outdir, "cmp-%d.png" % budget)
+            Image.open(made).resize(ref.size).save(small)
+            line += "   " + score_like(a.reference, small)
         elif not made:
             line += "   no image"
         print(line)

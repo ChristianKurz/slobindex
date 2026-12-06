@@ -16,7 +16,8 @@ import sys
 import time
 
 import numpy as np
-from m2v import Embedder
+
+from ..m2v import Embedder
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT);
