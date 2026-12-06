@@ -92,8 +92,9 @@ def test_a_truncated_stream_is_an_error_not_a_short_file(tmp_path, monkeypatch):
 def test_the_line_loop_is_linear_not_quadratic(tmp_path, monkeypatch):
     """The old loop re-split the remaining buffer per line (O(n^2)): 11 MB took 339 s.
 
-    A generous ceiling still fails loudly if that pattern comes back; the fixed version
-    does this input in ~0.1 s.
+    The ceiling only has to separate "linear" from "quadratic", and the gap is ~1000x
+    (0.4 s vs ~140 s for this input), so it is deliberately loose: a tight bound would
+    flake on a loaded runner and prove nothing extra.
     """
     import bz2
     import io
@@ -112,4 +113,4 @@ def test_the_line_loop_is_linear_not_quadratic(tmp_path, monkeypatch):
                         lambda *a, **k: Resp(bz2.compress(rows, 9)))
     start = time.time()
     fp.fetch("de", "2026-11", str(tmp_path / "views.tsv"))
-    assert time.time() - start < 20, "line loop regressed to quadratic behaviour"
+    assert time.time() - start < 60, "line loop regressed to quadratic behaviour"

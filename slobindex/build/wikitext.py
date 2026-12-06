@@ -29,11 +29,13 @@ import subprocess
 _REF_SELF = re.compile(r"<ref\b[^/>]*/>", re.I)
 _REF_PAIRED = re.compile(r"<ref\b[^/>]*>.*?</ref\s*>", re.S | re.I)
 _REF_STRAY = re.compile(r"</?ref\b[^>]*?>", re.I)
-# An HTML comment inside a table opener breaks pandoc's mediawiki reader outright:
+# An HTML comment inside a table opener used to break pandoc's mediawiki reader outright:
 #   {| class="wikitable"<!-- note -->      ->  Error ... unexpected ' '
-# it never enters table mode and then reports "unexpected end of input" at EOF, so the
-# whole article is abandoned. pandoc fixed only the `|-` variant (upstream f637ccd, issue
-# #8110); `tableStart` still has no comment skipping on main.
+# it never entered table mode, then reported "unexpected end of input" at EOF, so the
+# whole article was abandoned (issue #12189). Fixed upstream in 98fdc4e (2026-12-06) —
+# `table` now runs `skipMany htmlComment` after the opener — but that is on `main` only:
+# the 3.14 release (2026-11-11) still fails, verified. Keep stripping until we upgrade;
+# the tests that cover it pass either way, so removing this is safe then.
 # Comments carry nothing we render, so they are dropped — but NOT inside <nowiki>/<pre>,
 # where they are literal text pandoc would escape and keep.
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
@@ -105,7 +107,13 @@ def _drop_bare_table_templates(wikitext):
 
 
 def _repair_row_separators(wikitext):
-    """`!-` is not a valid MediaWiki row separator; correct the typo to `|-`."""
+    """`!-` is not a valid MediaWiki row separator; correct the typo to `|-`.
+
+    Pandoc does not *fail* on it — it treats `!-` as the text of a cell, which silently
+    adds a column and shifts the row (verified on 3.14: `\n  a   b !-   c   d`). That is
+    worse than a crash for a corpus, because nothing signals it. Seen in the Admiral
+    article in dewiki; a typo is plausible in any wiki.
+    """
     return re.sub(r"(?m)^\s*!-\s*$", "|-", wikitext)
 
 

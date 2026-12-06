@@ -65,6 +65,21 @@ per-feature detail stays in the `## N.` sections below.
   support). Affects only the shelved wikitext spike, not the `.slob` production path.
   The 3 remaining slice failures (Afroasiatische Sprachen, Body-Mass-Index, Cent) all
   hit this.
+- **Both filed pandoc bugs are FIXED upstream (2026-12-06), not yet released.**
+  #12189 → commit `98fdc4e` (`table` now skips `htmlComment` after the opener);
+  #12191 → commit `a31c79d` (`try` around `parseAttrs` in `cellsep`, so `=` in cell content
+  stays content while `| align="right" | a = b` still parses). Both verified still broken
+  on the 3.14 release (2026-11-11). So:
+  * `clean()`'s comment stripping stays until we upgrade; the tests covering it pass
+    either way, which makes removing it safe then.
+  * the `=`-in-cell loss class (the last 3 failures of the 646-article slice) disappears
+    with a pandoc upgrade, with no code change of ours. Re-measure the slice after
+    upgrading.
+- **Third issue filed:** [#12193](https://github.com/jgm/pandoc/issues/12193) — a template
+  on its own line inside a `{|` table (`{{Periodisches System/Element}}`) aborts the whole
+  document with `unexpected '{'`. Still open; `repair()` drops those rows meanwhile, which
+  costs the table's data but keeps the article. `!-` turned out *not* to be a crash but a
+  silent extra column, so that repair is a correctness fix, not a workaround.
 - **Known residual #2:** anything *else* inside a template stays literal.
   `{{nowrap|<math>2 \times 2</math>-[[Matrix (Mathematik)|Matrizen]].}}` delivers the
   formula as math but leaves `[[Matrix (Mathematik)|Matrizen]]` as raw wikitext, because
