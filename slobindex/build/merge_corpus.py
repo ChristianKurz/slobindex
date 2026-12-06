@@ -181,10 +181,11 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
             except OSError:
                 pass
 
-        # Popularity order first: rewriting articles in `pop DESC` order reassigns
-        # every rowid, so the FTS rowid link must be built AFTER this, from fts_stage,
-        # or search silently joins to the wrong articles.
-        _reorder_by_popularity(con)
+        # No popularity reorder. It existed so that (a) `articles.rowid` followed pageviews
+        # for a partial-download design that is dropped, and (b) the FTS rowid link could be
+        # built after it — the FTS is keyed by `docs.id` now, so the order is irrelevant.
+        # Nothing reads `pop` at query time, and reading an article costs the same at any
+        # offset, so rewriting 5 M rows bought nothing and left dead pages to reclaim.
         stamp(con)
         # A title that appears in two parts keeps one article row, which can leave the
         # other part's segment with no articles at all. Drop those rather than ship bytes
@@ -275,9 +276,11 @@ def _split_text(con, out, lang):
     something next to the segments), `md_seg`, and its own copy of the dictionary so it can
     be decompressed without the index.
 
-    `pop`, `html_bytes` and `md_bytes` are not carried: the first has already been applied
-    (the file is ordered), the other two are build diagnostics, and none is read at query
-    time. Returns the text path.
+    `pop`, `html_bytes` and `md_bytes` are not carried: they are build-time inputs and
+    diagnostics, and none is read at query time. `pop` decides the shard layout and which
+    articles the smoke corpus takes; it does *not* order the shipped file (there is no
+    reorder any more — ordering by popularity is something a reader could compute from the
+    pageviews file, not something worth rewriting 5 M rows for). Returns the text path.
     """
     stem = out[:-3] if out.endswith(".db") else out
     text_path = stem + "-text.db"
@@ -305,7 +308,6 @@ def _split_text(con, out, lang):
     con.execute("DROP TABLE articles")
     con.execute("DROP TABLE md_seg")
     con.execute("DROP TABLE dict")
-    con.execute("DROP TABLE IF EXISTS fts_stage")
     con.execute("VACUUM")
     con.commit()
     return text_path
@@ -351,23 +353,6 @@ def _build_fts(con, indexed=1500, batch=20_000):
         con.executemany("INSERT INTO fts(key,text,rowid) VALUES(?,?,?)", pending)
         inserted += len(pending)
     return inserted
-
-
-def _reorder_by_popularity(con):
-    """Rewrite articles in pop DESC order so rowids follow popularity.
-
-    Only `articles` order matters for the shipped file: `docs` is keyed by title, and
-    the segment ids are already independent of row order. Rebuilding the table is a
-    single ordered INSERT, which also leaves the pages densely packed.
-    """
-    con.executescript(
-        "CREATE TABLE articles_ordered AS SELECT * FROM articles ORDER BY pop DESC, key;"
-        "DROP TABLE articles;"
-        "ALTER TABLE articles_ordered RENAME TO articles;"
-        "CREATE INDEX IF NOT EXISTS articles_slug ON articles(slug);"
-        "CREATE INDEX IF NOT EXISTS articles_seg ON articles(seg);"
-    )
-    con.commit()
 
 
 def verify_one(con: sqlite3.Connection, name="corpus", expected_segments=None,

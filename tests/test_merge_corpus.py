@@ -226,29 +226,41 @@ def test_article_text_reads_from_a_solid_segment(two_parts, tmp_path):
     assert r and "Hauskatze" in r["text"]
 
 
-def test_merged_articles_are_ordered_by_popularity(tmp_path, monkeypatch):
-    """The shipped file must be pop-ordered; parts merge per volume, which is not."""
+def test_merged_articles_are_not_reordered_and_carry_no_build_inputs(tmp_path, monkeypatch):
+    """`pop` is a build-time input, not an ordering and not shipped.
+
+    This used to assert "the most-viewed article comes first" — and passed without testing
+    the merge at all, because each *part* already sorted by popularity, so the merged order
+    was right either way. Parts are built without `--popularity` here, so only a merge-time
+    reorder could change the order; there is none, and the values are still carried.
+    """
+    from slobindex import core
     from slobindex.build import build_corpus as bc
 
     pages = {"Katze": page("Katze", "Eine Katze."), "Tiger": page("Tiger", "Ein Tiger.")}
     monkeypatch.setattr(bc.slobread, "Slob", lambda p: FakeSlob(pages))
-    pop = {"Tiger": 5000, "Katze": 10}
     for vol in ("01", "02"):
         bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), ["fake.slob"],
-                 "de", verbose=False, popularity=pop, jobs=1)
+                 "de", verbose=False, jobs=1)
     mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
     con = open_out(tmp_path / "out")
     arts, _segs = core.md_source(con)
-    order = [r[0] for r in con.execute("SELECT key FROM %s ORDER BY rowid" % arts)]
+    rows = con.execute("SELECT key FROM %s ORDER BY rowid" % arts).fetchall()
+    # md_source() returns a schema-qualified name, which PRAGMA cannot take
+    cols = [d[0] for d in con.execute("SELECT * FROM %s LIMIT 0" % arts).description]
     con.close()
-    assert order[0] == "Tiger", "the most-viewed article must come first: %r" % order
+    assert [r[0] for r in rows] == ["Katze", "Tiger"], "insertion order, not popularity order"
+    # the build-time inputs are not shipped: the pointer table is key + byte range only
+    assert cols == ["key", "seg", "off", "len"], cols
 
 
-def test_search_still_works_after_the_popularity_reorder(tmp_path, monkeypatch):
-    """The reorder reassigns articles.rowid; the fts rowid link must be built after it.
+def test_search_finds_the_right_article_when_order_and_popularity_disagree(tmp_path, monkeypatch):
+    """`fts.rowid` is `docs.id`, not a storage position.
 
-    Before the fix the FTS was inserted per part and then articles were rewritten, so
-    every fts rowid pointed at the wrong article — search returned the wrong titles.
+    It used to be `articles.rowid`, which a popularity reorder reassigned afterwards, so
+    every fts rowid pointed at the wrong article and search returned wrong titles. The link
+    is now an identity that cannot move; this keeps it honest under a deliberately
+    different popularity order.
     """
     from slobindex import core
     from slobindex.build import build_corpus as bc

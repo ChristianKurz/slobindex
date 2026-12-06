@@ -75,10 +75,14 @@ frame you must decompress to reach a page caps the match distance: 4 KB frames 1
 1 MB 2.17×, 4 MB 3.21×, whole file 5.05×. It would also need a native VFS per ABI. Decompress
 once instead — 989 MB/s, ~30 s for the index.
 
-**Populated by pageviews, ordered by popularity.** Its justification was chunk locality for
-partial downloads; with chunks gone, nothing reads `pop` at query time and reading an
-article costs the same at any offset. The column stays (tiering, a "lite" corpus); the
-claim does not.
+**Pageviews, but no popularity order.** The merge used to rewrite `articles` in `pop DESC`
+order. Its two justifications are gone: partial downloads were dropped, and the FTS is keyed
+by `docs.id` rather than `articles.rowid`, so no ordering is needed for search correctness.
+Nothing reads `pop` at query time and an article costs the same to read at any offset, so the
+reorder bought nothing and left dead pages to reclaim. Measured cost was ~1 min of a 38.5-min
+merge (10 µs/article), so this was never a speed fix — it removes a rowid rewrite that has
+already caused one bug, and it lets `pop` be honest: it is a *build-time input* that lays out
+shards and picks the smoke corpus, and it is not shipped.
 
 **Parts carry no staged text.** Parts used to ship the first 1500 characters of every
 article as plain text so the merge could index it: 35 % of every part, and 10 GB of dead

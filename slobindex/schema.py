@@ -13,7 +13,7 @@ column — not for a pure column addition the readers tolerate.
 from __future__ import annotations
 
 # 1: per-article `md` blobs. 2: solid segments (`md_seg` + articles.seg/off/len).
-# 3: `pop` column and popularity ordering.
+# 3: `pop` column (data only; the popularity reorder was removed, see merge_corpus)
 # 4: index and text are separate files; `fts.rowid` is `docs.id`, not `articles.rowid`.
 SCHEMA_VERSION = 4
 
@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS articles(
   len  INTEGER NOT NULL,      -- byte length of that markdown
   html_bytes INTEGER,
   md_bytes   INTEGER,
-  pop        INTEGER          -- pageviews at build time; merge orders by it
+  pop        INTEGER          -- pageviews at build time; used to lay out shards and to
+  --                             pick the smoke corpus. Not shipped: see _split_text
 );
 CREATE INDEX IF NOT EXISTS articles_slug ON articles(slug);
 CREATE INDEX IF NOT EXISTS articles_seg ON articles(seg);
