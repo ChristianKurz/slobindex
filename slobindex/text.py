@@ -45,15 +45,6 @@ def human(n: float) -> str:
     return "%.1f TB" % n
 
 
-def human_duration(sec: float) -> str:
-    """Seconds as a readable time: 45s, 12.3 min, 1.4 h."""
-    if sec < 90:
-        return "%.0fs" % sec
-    if sec < 5400:
-        return "%.1f min" % (sec / 60)
-    return "%.1f h" % (sec / 3600)
-
-
 def html_to_text(markup: str, limit: int | None = None) -> str:
     """Plain text from an aard2 article body, for snippets and search.
 

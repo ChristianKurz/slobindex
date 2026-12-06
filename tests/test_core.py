@@ -113,3 +113,32 @@ def test_section_name_matching_is_folded_and_partial():
     assert core.norm_match("Geschichte", "gesch")
     assert core.norm_match("Verfahren", "verfahren")
     assert not core.norm_match("Geschichte", "verfahren")
+
+
+def test_cheap_bkl_pass_reads_solid_segments(tmp_path):
+    """Regression: it selected a per-article `md` column, which no longer exists.
+
+    The resulting OperationalError was swallowed, so the cheap disambiguation pass
+    silently returned nothing in every corpus built since solid segments landed.
+    """
+    import sqlite3
+
+    from slobindex import hints
+    from slobindex.schema import stamp
+
+    from . import fixtures
+
+    path = str(tmp_path / "de.db")
+    fixtures.make_index(path, rows=[
+        ("Amarant (Begriffsklärung)", "dewiki-vol-01", 1, 1,
+         "Amarant steht für:\n\n* Amarant (Pflanze)\n\n"
+         "Dies ist eine Begriffsklärungsseite zur Unterscheidung mehrerer Begriffe."),
+        ("Amarant", "dewiki-vol-01", 1, 2, "Amarant ist eine Pflanzengattung."),
+    ])
+    con = sqlite3.connect(path)
+    stamp(con)
+    con.commit()
+    try:
+        assert hints._cheap_bkl_from_articles(con) == {"Amarant (Begriffsklärung)"}
+    finally:
+        con.close()

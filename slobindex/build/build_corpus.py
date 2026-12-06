@@ -57,7 +57,6 @@ W = {}
 
 def _init_worker(slob_path, scratch, vol, lang, dict_bytes, limit, popularity=None):
     W.clear()
-    _TITLES.clear()
     W.update(
         slob=slobread.Slob(slob_path),
         scratch=scratch,
@@ -76,16 +75,6 @@ def _init_worker(slob_path, scratch, vol, lang, dict_bytes, limit, popularity=No
 
 # (bin, item) -> title for the volume the current worker holds. Cleared in _init_worker:
 # keying it by (bin, item) alone would collide between volumes in one process.
-_TITLES = {}
-
-
-def ref_titles():
-    """(bin, item) -> the title the slob's own refs table gives for that article."""
-    if not _TITLES:
-        for key, b, i, frag in W["slob"].iter_refs():
-            if not frag:
-                _TITLES.setdefault((b, i), key)
-    return _TITLES
 
 
 def _worker_db():
@@ -164,7 +153,7 @@ def _convert_chunk(chunk):
                                   0, 0, len(md.encode()), len(markup.encode()),
                                   len(md.encode()), W["popularity"].get(key, 0)))
         batch["docs"].append((key, fold(key), W["vol"], bin_index, item, lat, lon, slug))
-        batch["stage"].append((key, W["vol"], bin_index, item, md[:1500]))
+        batch["stage"].append((key, W["vol"], bin_index, item, _snippet_for_fts(md)))
         for t in links.link_targets(markup):
             if t != key:
                 batch["edges"].append((key, t))
@@ -481,23 +470,6 @@ def _merge_workers(con, scratch, vol, next_id, verbose):
     # be copied), and merge_corpus drops it from the shipped file.
     con.commit()
     return len(key2id)
-
-
-def _resolve_edges(con, edgelists):
-    """(src_id, [target titles]) -> (src_id, dst_id) for targets that exist.
-
-    Doc ids are only known once the articles are written, and a link to an article
-    that was skipped must not become an orphan edge, so this runs after the pass.
-    """
-    out = []
-    for src, titles in edgelists:
-        rows = con.execute(
-            "SELECT id FROM docs WHERE key IN (%s)" % ",".join("?" * len(titles)), titles
-        ).fetchall() if titles else []
-        for (dst,) in rows:
-            if dst != src:
-                out.append((src, dst))
-    return out
 
 
 def _flush(con, arts, refs, ftses, docs, edgelists):

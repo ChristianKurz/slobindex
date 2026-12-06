@@ -49,9 +49,6 @@ _VERBATIM = re.compile(r"(<(nowiki|pre|syntaxhighlight|source)\b[^>]*>)(.*?)(</\
 def _strip_comments(wikitext):
     """Drop HTML comments, leaving those inside verbatim tags alone."""
 
-    def keep_verbatim(m):
-        return m.group(1) + m.group(3).replace("\x00", "<!--") + m.group(4)
-
     # hide verbatim regions behind markers so the comment regex cannot reach them
     parts = []
     def stash(m):

@@ -34,89 +34,32 @@ def _cheap_bkl_from_articles(con, limit=400):
     """Disambiguation pages, found without a full scan.
 
     A BKL page ends with "Dies ist eine Begriffsklärungsseite …". In a unified corpus
-    the text lives in `articles.md` (zstd), so this checks the titles that look like
-    BKL stubs first (the "(Begriffsklärung)" suffix is handled in hints() by the title
-    rule) and then a bounded sample, instead of decompressing millions of articles.
+    the text lives in solid segments (`articles.seg/off/len` + `md_seg`), so this reads a
+    bounded sample of bracketed titles rather than decompressing millions of articles.
+
+    This used to select a per-article `md` blob, a column that no longer exists; the
+    resulting `sqlite3.OperationalError` was swallowed by the surrounding `except` and the
+    function quietly returned nothing, so the cheap BKL pass had been dead.
     """
     out = set()
     try:
         rows = con.execute(
-            "SELECT key, md FROM articles WHERE key LIKE '%(%' LIMIT ?", (limit,)
+            "SELECT key, seg, off, len FROM articles WHERE key LIKE '%(%' LIMIT ?", (limit,)
         ).fetchall()
     except sqlite3.OperationalError:
         return out
-    for key, blob in rows:
+    cache = {}
+    for key, seg, off, ln in rows:
         try:
-            text = _core._decompress(con, blob)
-        except Exception:
+            text = _core.segments.read_article(con, seg, off, ln, cache=cache)
+        except (sqlite3.Error, ValueError):
             continue
         if re.search(r"Begriffsklärungsseite|Titel dieses Artikels ist mehrdeutig", text):
             out.add(key)
     return out
 
 
-def _tail_scan(con, batch=200_000):
-    """Recover BKL pages whose footer was cut off by the 900-char `fts.text` cap.
-
-    Yields titles in batches so the caller can commit progress: reading 2.7 M candidates
-    out of the slob takes ~2.5 h on this phone, which is fine as a one-time build but not
-    as something a single call has to survive.
-    """
-    last = 0
-    while True:
-        rows = con.execute(
-            "SELECT rowid, key, vol, bin, item FROM fts WHERE length(text) >= 899 AND rowid > ? "
-            "ORDER BY rowid LIMIT ?",
-            (last, batch),
-        ).fetchall()
-        if not rows:
-            return
-        caught = []
-        for rowid, key, vol, bin, item in rows:
-            tail = article_text(vol, bin, item, 1800)[-800:]
-            if "Begriffsklärungsseite" in tail or "Titel dieses Artikels ist mehrdeutig" in tail:
-                caught.append(key)
-        last = rows[-1][0]
-        yield caught
-
-
 _BKL_MEMO = {}  # lang -> set of BKL titles, so one process loads it once
-
-
-def _bkl_cache(con, lg):
-    """Set of BKL titles for a language; `index/cache/<lg>.sqlite` makes it a set lookup.
-
-    Two passes, both one-time per language:
-      1. cheap  — footers visible in the 900-char `fts.text`
-      2. tail   — slob tail of the truncated, title-first pages (see _tail_scan)
-    """
-    global _BKL_MEMO
-    if lg in _BKL_MEMO:
-        return _BKL_MEMO[lg]
-    cache = _cache_db(lg)
-    titles = set()
-    if cache is None:
-        return _cheap_bkl_from_articles(con)
-
-    if cache.execute("SELECT 1 FROM meta WHERE key='bkl_tail'").fetchone():
-        _BKL_MEMO[lg] = {r[0] for r in cache.execute("SELECT title FROM bkl")}
-        return _BKL_MEMO[lg]
-
-    titles = {r[0] for r in cache.execute("SELECT title FROM bkl")}
-    if not cache.execute("SELECT 1 FROM meta WHERE key='bkl_cheap'").fetchone():
-        fresh = _cheap_bkl_from_articles(con)
-        fresh -= titles
-        if fresh:
-            cache.executemany("INSERT OR IGNORE INTO bkl VALUES(?)", [(t,) for t in fresh])
-        cache.execute("INSERT OR REPLACE INTO meta VALUES('bkl_cheap','1')")
-        cache.commit()
-        titles |= fresh
-
-    # The tail scan is a one-time build (`wiki.py build-bkl`), not something a search waits
-    # for: until it has run, the cheap set is used and long BKL pages are caught by the
-    # per-call footer check in hints().
-    _BKL_MEMO[lg] = titles
-    return titles
 
 
 def _redirect_targets(con, title, lg):
@@ -192,7 +135,7 @@ def hints(title, lang=None):
         if not disamb:
             disamb = bool(DAB_LEAD.search(lead))
         # 3. the built set, only when the page still looks like an ordinary article
-        if not disamb and _bkl_cached(lg, r[0]):
+        if not disamb and _bkl_cached(lg, r[0], con):
             disamb = True
         out["disambiguation"] = disamb
 
@@ -218,19 +161,29 @@ def hints(title, lang=None):
     return None
 
 
-def _bkl_cached(lg, title):
-    """Is `title` a disambiguation page according to the built set? Never builds it."""
+def _bkl_cached(lg, title, con=None):
+    """Is `title` a disambiguation page?
+
+    Primary source is the set `build-bkl` wrote (`index/cache/<lg>.sqlite`). Until that
+    one-time build has run the set is empty, and this falls back to a bounded in-process
+    scan (`_cheap_bkl_from_articles`) rather than silently reporting "no disambiguation
+    pages" — which is what happened while the fallback sat unreachable.
+    """
     global _BKL_MEMO
     memo = _BKL_MEMO.get(lg)
     if memo is None:
         cache = _cache_db(lg)
-        if cache is None:
-            return False
-        try:
-            memo = {row[0] for row in cache.execute("SELECT title FROM bkl")}
-        except sqlite3.Error:
-            memo = set()
+        memo = set()
+        if cache is not None:
+            try:
+                memo = {row[0] for row in cache.execute("SELECT title FROM bkl")}
+            except sqlite3.Error:
+                memo = set()
+            finally:
+                cache.close()
         _BKL_MEMO[lg] = memo
+    if not memo and con is not None:
+        memo = _BKL_MEMO[lg] = _cheap_bkl_from_articles(con)
     return title in memo
 
 

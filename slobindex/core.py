@@ -7,7 +7,7 @@ from typing import TypedDict
 import zstandard as zstd
 
 from . import segments, slobread
-from .text import fold
+from .text import fold, html_to_text
 
 # Data lives outside the package so it survives upgrades; override with env for tests.
 DATA_DIR = os.path.expanduser(os.environ.get("SLOBINDEX_DATA", "~/pi/slobwiki"))
@@ -255,7 +255,7 @@ def _decompress(con, blob, index=None):
         return ""
     try:
         return d.decompress(blob, max_output_size=16 << 20).decode("utf-8", "replace")
-    except Exception:
+    except (zstd.ZstdError, UnicodeDecodeError):
         return ""
 
 
@@ -345,8 +345,8 @@ def _query_vector(q, index=None):
 
             embedder = index.embedder = Embedder(os.path.join(index.data_dir, "model"))
         return embedder.encode(q)
-    except Exception:
-        return None
+    except Exception:      # noqa: BLE001 - the embedder is optional; a search without
+        return None        # vectors is still a search, and this must not raise
 
 
 def search(q, lang=None, n=8, with_snippets=True, use_vectors=True, index=None):
@@ -436,29 +436,22 @@ def _vec_index(index=None):
 
             v = vector.VecIndex()
             index.vi = v if v.ok and v.files else False
-        except Exception:
-            index.vi = False
+        except Exception:  # noqa: BLE001 - optional extra: absent or broken means "no
+            index.vi = False   # vector search", never a failed query
     return index.vi or None
 
 
 def article_text(vol, b, i, max_chars=8000):
-    import html as _html
+    """Plain text of one article, read from the slob.
 
-    s = slob_for(vol)
+    The HTML-to-text rules live in `text.html_to_text`; this used to carry its own copy,
+    which is the duplication that module exists to prevent.
+    """
     try:
-        ct, markup = s.get(b, i)
-    except Exception as e:  # noqa
+        _ctype, markup = slob_for(vol).get(b, i)
+    except Exception:  # noqa: BLE001 - a bad slob record must not fail a whole query
         return ""
-    t = re.sub(r"<details id=\"a2-article-header\".*?</details>", " ", markup, count=1, flags=re.S)
-    t = re.sub(r"<(script|style)\b.*?</\1>", " ", t, flags=re.S | re.I)
-    t = re.sub(r"<br\s*/?>", "\n", t, flags=re.I)
-    t = re.sub(r"</(p|div|li|h[1-6]|tr|table|dd|dt)>", "\n", t, flags=re.I)
-    t = re.sub(r"<[^>]*>", " ", t)
-    t = _html.unescape(t).replace("\xa0", " ")
-    t = re.sub(r"[ \t]+", " ", t)
-    t = re.sub(r"\n\s*\n\s*\n+", "\n\n", t).strip()
-    t = re.sub(r"\[\d+\]", "", t)
-    return t[:max_chars]
+    return html_to_text(markup, limit=max_chars)
 
 
 def best_snippet(vol, b, i, q, width=420):

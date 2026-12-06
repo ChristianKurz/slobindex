@@ -16,6 +16,8 @@ engine (core) and the viewer.
 
 from __future__ import annotations
 
+import sqlite3
+
 import zstandard as zstd
 
 # Articles per segment. Larger finds more redundancy, but a segment is also the unit of
@@ -80,7 +82,7 @@ def db_id(con):
     """
     try:
         row = con.execute("PRAGMA database_list").fetchone()
-    except Exception:
+    except sqlite3.Error:
         return ":unknown:"
     return (row[2] if row else "") or ":memory:"
 
@@ -99,7 +101,9 @@ def decompressor_for(con, lang=None, cache=None):
             row = con.execute("SELECT data FROM dict WHERE lang=? LIMIT 1", (lang,)).fetchone()
         else:
             row = con.execute("SELECT data FROM dict LIMIT 1").fetchone()
-    except Exception:
+    except sqlite3.Error:
+        # a corpus without a dictionary is legal (it decompresses, just worse); a *broken*
+        # one should not be hidden, so the caller still sees the decompression error
         row = None
     d = zstd.ZstdDecompressor(
         dict_data=zstd.ZstdCompressionDict(row[0]) if row and row[0] else None,
