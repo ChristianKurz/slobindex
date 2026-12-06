@@ -17,8 +17,13 @@ build = ["zstandard>=0.22", "beautifulsoup4>=4.12", "markdownify>=0.11", "lxml>=
 # what the viewer needs to render articles
 viewer = ["markdown>=3.5"]
 vectors = ["numpy"]
-dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "ty>=0.1", "pyyaml>=6"]
-all = ["slobindex[build,viewer,vectors,dev]"]
+# recompressing renditions into images.db (JPEG q* + PNG palette), and the tools/ that
+# measure and decode them
+images = ["pillow>=10"]
+dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "ty>=0.1", "pyyaml>=6",
+       # tests/test_tools.py exercises the image helpers against real pixels
+       "pillow>=10", "numpy"]
+all = ["slobindex[build,viewer,vectors,images,dev]"]
 
 [project.scripts]
 slobindex = "slobindex.cli:main"
