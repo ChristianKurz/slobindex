@@ -390,3 +390,31 @@ def test_valid_table_opener_attributes_are_untouched():
     md, err = wikitext.convert(src)
     assert err is None, md
     assert "x" in md
+
+
+# ------------------------------------------------- blank lines inside a table
+# `{|` / `|+ caption` / <blank> / `| x` / `|}` makes pandoc answer "unexpected ' '" and
+# abandon the article. Real dewiki articles do this (Body-Mass-Index has three), because a
+# blank line carries no meaning inside a table.
+
+def test_blank_line_after_a_table_caption_does_not_kill_the_article():
+    src = '{|\n|+ caption\n\n| x\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "x" in md and "caption" in md
+
+
+def test_blank_lines_inside_a_nested_table_are_also_dropped():
+    # the Body-Mass-Index shape: an outer table with a nested table in a cell
+    src = '{|\n|+ outer\n\n|-\n|\n{|\n|-\n| inner\n|}\n|}'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "inner" in md
+
+
+def test_blank_lines_outside_tables_are_preserved():
+    """Only inside a table is a blank line meaningless; elsewhere it separates paragraphs."""
+    md, err = wikitext.convert("para one\n\npara two")
+    assert err is None
+    assert "para one" in md and "para two" in md
+    assert md.count("\n\n") >= 1

@@ -75,6 +75,13 @@ per-feature detail stays in the `## N.` sections below.
   * the `=`-in-cell loss class (the last 3 failures of the 646-article slice) disappears
     with a pandoc upgrade, with no code change of ours. Re-measure the slice after
     upgrading.
+- **FOURTH issue filed:** [#12194](https://github.com/jgm/pandoc/issues/12194) — a blank
+  line after a table caption (`|`+ … blank … `| x`) aborts the whole document, on 3.14 *and*
+  on the nightly. Real source, not synthetic: dewiki's *Body-Mass-Index* has that shape.
+  Fixed locally by `_collapse_blank_lines_in_tables`, which is semantically free (a blank
+  line means nothing inside a table). Slice result: 3 failures → 2, and the remaining two
+  are the `=`-in-cell cases that only the nightly has fixed, so the nightly should now be
+  646/646.
 - **Third issue filed:** [#12193](https://github.com/jgm/pandoc/issues/12193) — a template
   on its own line inside a `{|` table (`{{Periodisches System/Element}}`) aborts the whole
   document with `unexpected '{'`. Still open; `repair()` drops those rows meanwhile, which

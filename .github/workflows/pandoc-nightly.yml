@@ -1,4 +1,4 @@
-# Run the converter against the newest pandoc *nightly*, not the released version.
+# Run the converter against the newest pandoc *nightly*  (trigger: re-run after the blank-line repair), not the released version.
 #
 # Why: three MediaWiki-reader bugs that cost us whole articles are fixed on pandoc `main`
 # but not in a release yet (as of 3.14, 2026-11-11):

@@ -106,6 +106,32 @@ def _drop_bare_table_templates(wikitext):
     return "\n".join(out)
 
 
+def _collapse_blank_lines_in_tables(wikitext):
+    """Drop blank lines inside a `{|` … `|}` table.
+
+    `{|` / `|+ caption` / <blank> / `| x` / `|}` makes pandoc answer `unexpected ' '` and
+    abandon the whole article (reported as jgm/pandoc#12194). Real articles do contain
+    such tables — the BMI article in dewiki has three blank lines inside one — because a
+    blank line carries no meaning inside a table. Removing them is therefore a fix, not a
+    compromise: the cells and rows are untouched.
+
+    Table depth is tracked so a nested table's `|}` does not end the outer one; a `|}`
+    inside `<math>` cannot be confused for the marker because only a line that *starts*
+    with it counts.
+    """
+    out, depth = [], 0
+    for line in wikitext.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("{|"):
+            depth += 1
+        if depth and not stripped:
+            continue                      # invisible to a reader, fatal to pandoc
+        out.append(line)
+        if depth and stripped.startswith("|}"):
+            depth -= 1
+    return "\n".join(out)
+
+
 def _repair_row_separators(wikitext):
     """`!-` is not a valid MediaWiki row separator; correct the typo to `|-`.
 
@@ -156,6 +182,7 @@ def repair(wikitext):
     same article are LaTeX the formula source itself got wrong, and pandoc renders them.
     """
     wikitext = _drop_bare_table_templates(wikitext)
+    wikitext = _collapse_blank_lines_in_tables(wikitext)
     wikitext = _repair_row_separators(wikitext)
     wikitext = _collapse_empty_rows(wikitext)
     wikitext = _repair_table_openers(wikitext)
