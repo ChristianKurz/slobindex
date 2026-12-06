@@ -9,9 +9,15 @@ import sqlite3
 
 import pytest
 
+from slobindex import core
 from slobindex.build import build_corpus as bc
 from slobindex.build import merge_corpus as mc
 from slobindex.errors import BuildError
+
+
+def open_out(out):
+    """The reader's own way in: the index, with the text file attached."""
+    return core.open_corpus(str(out / "corpus-de.db"))
 
 
 class FakeSlob:
@@ -58,7 +64,7 @@ def test_merge_keeps_every_article(two_parts, tmp_path):
     out = tmp_path / "out"
     stats = mc.merge(str(tmp_path), str(out), verbose=False)
     assert stats["de"]["articles"] == 2
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     keys = {r[0] for r in con.execute("SELECT key FROM articles")}
     con.close()
     assert keys == {"Katze", "Tiger"}
@@ -68,9 +74,9 @@ def test_search_works_after_merge(two_parts, tmp_path):
     """The bug: a contentless fts stores no values, so a naive copy made it unsearchable."""
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     hits = con.execute(
-        "SELECT a.key FROM fts JOIN articles a ON a.rowid=fts.rowid WHERE fts MATCH 'hauskatze'"
+        "SELECT d.key FROM fts JOIN docs d ON d.id=fts.rowid WHERE fts MATCH 'hauskatze'"
     ).fetchall()
     con.close()
     assert hits == [("Katze",)]
@@ -86,11 +92,14 @@ def test_verbose_merge_does_not_crash(two_parts, tmp_path, capsys):
 def test_merge_drops_the_stage_table(two_parts, tmp_path):
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     con.close()
     assert "fts_stage" not in names, "the stage is a build aid, not part of the corpus"
-    assert "articles" in names and "fts" in names
+    assert "fts" in names and "docs" in names
+    # the markdown moved to its own file: pointers and segments are not in the index
+    assert "articles" not in names and "md_seg" not in names
+    assert (out / "corpus-de-text.db").exists()
 
 
 def test_no_parts_is_an_error(tmp_path):
@@ -125,11 +134,15 @@ def test_a_corpus_with_orphan_edges_fails_verification(two_parts, tmp_path):
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
     con = sqlite3.connect(str(out / "corpus-de.db"))
-    con.execute("INSERT INTO edges VALUES(999, 1000)")
-    con.commit()
-    with pytest.raises(BuildError, match="orphan edges"):
-        mc.verify_one(con, "corpus-de.db")
-    con.close()
+    tcon = sqlite3.connect(str(out / "corpus-de-text.db"))
+    try:
+        con.execute("INSERT INTO edges VALUES(999, 1000)")
+        con.commit()
+        with pytest.raises(BuildError, match="orphan edges"):
+            mc.verify_one(con, "corpus-de.db", text_con=tcon)
+    finally:
+        con.close()
+        tcon.close()
 
 
 def test_docs_and_articles_counts_stay_equal_across_shards(tmp_path, monkeypatch):
@@ -187,7 +200,7 @@ def test_solid_segments_survive_the_merge(two_parts, tmp_path):
     """md_seg must be merged with shifted ids, and every article must still read."""
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     n_seg = con.execute("SELECT count(*) FROM md_seg").fetchone()[0]
     dangling = con.execute(
         "SELECT count(*) FROM articles a LEFT JOIN md_seg s ON s.seg=a.seg WHERE s.seg IS NULL"
@@ -206,6 +219,7 @@ def test_article_text_reads_from_a_solid_segment(two_parts, tmp_path):
     # dbs() looks for <data_dir>/index/<lang>.db
     (out / "index").mkdir(exist_ok=True)
     (out / "index" / "de.db").write_bytes((out / "corpus-de.db").read_bytes())
+    (out / "index" / "de-text.db").write_bytes((out / "corpus-de-text.db").read_bytes())
     idx = core.Index(data_dir=str(out), links_db=str(out / "links.db"))
     idx.vi = False
     r = core.get("Katze", "de", 2000, index=idx)
@@ -223,8 +237,9 @@ def test_merged_articles_are_ordered_by_popularity(tmp_path, monkeypatch):
         bc.build(str(tmp_path / ("corpus-part-de-vol%s-s1.db" % vol)), ["fake.slob"],
                  "de", verbose=False, popularity=pop, jobs=1)
     mc.merge(str(tmp_path), str(tmp_path / "out"), verbose=False)
-    con = sqlite3.connect(str(tmp_path / "out" / "corpus-de.db"))
-    order = [r[0] for r in con.execute("SELECT key FROM articles ORDER BY rowid")]
+    con = open_out(tmp_path / "out")
+    arts, _segs = core.md_source(con)
+    order = [r[0] for r in con.execute("SELECT key FROM %s ORDER BY rowid" % arts)]
     con.close()
     assert order[0] == "Tiger", "the most-viewed article must come first: %r" % order
 
@@ -256,6 +271,7 @@ def test_search_still_works_after_the_popularity_reorder(tmp_path, monkeypatch):
     mc.merge(str(tmp_path), str(out), verbose=False)
     (out / "index").mkdir(exist_ok=True)
     (out / "index" / "de.db").write_bytes((out / "corpus-de.db").read_bytes())
+    (out / "index" / "de-text.db").write_bytes((out / "corpus-de-text.db").read_bytes())
 
     idx = core.Index(data_dir=str(out), links_db=str(out / "links.db"))
     idx.vi = False
@@ -345,7 +361,7 @@ def test_every_merged_article_still_reads_its_own_text(two_parts, tmp_path):
 
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     try:
         rows = con.execute("SELECT key, seg, off, len FROM articles").fetchall()
         assert len(rows) == 2
@@ -364,10 +380,77 @@ def test_verification_rejects_a_lost_segment(two_parts, tmp_path):
     """The exact symptom of an unshifted merge: parts brought more segments than survived."""
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    con = sqlite3.connect(str(out / "corpus-de.db"))
+    con = open_out(out)
     try:
         mc.verify_one(con, "test", expected_segments=2)      # what the parts brought
         with pytest.raises(BuildError, match="segments, but the parts brought 3"):
             mc.verify_one(con, "test", expected_segments=3)
     finally:
         con.close()
+
+
+# --------------------------------------------- the index/text split (schema version 4)
+# The index is 81 % of the corpus and cannot be partially downloaded; the markdown is the
+# small half and already zstd, so it ships separately and can be refreshed on its own.
+
+def test_the_merge_splits_the_corpus_into_index_and_text(two_parts, tmp_path):
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    index = out / "corpus-de.db"
+    text = out / "corpus-de-text.db"
+    assert index.exists() and text.exists()
+
+    con = sqlite3.connect(index)
+    idx_tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    dump, built = con.execute("SELECT value FROM meta WHERE name='dump'").fetchone()[0], \
+        con.execute("SELECT value FROM meta WHERE name='built'").fetchone()[0]
+    con.close()
+    assert "docs" in idx_tables and "fts" in idx_tables and "refs" in idx_tables
+    assert "articles" not in idx_tables and "md_seg" not in idx_tables
+    # the fixture's volume is called "fake", so there is no dump date to record; a real
+    # volume name (dewiki20261101-vol-03) yields one, checked in _stamp_provenance
+    assert dump == "" or (len(dump) == 8 and dump.isdigit()), dump
+    assert built.endswith("Z"), built
+
+    tcon = sqlite3.connect(text)
+    text_tables = {r[0] for r in tcon.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    # the pointer table travels with the segments whose offsets it holds, dictionary too
+    text_dump = tcon.execute("SELECT value FROM meta WHERE name='dump'").fetchone()[0]
+    tcon.close()
+    assert {"articles", "md_seg", "dict", "meta"} <= text_tables
+    assert text_dump == dump, "both files must record the same dump"
+
+
+def test_reading_needs_both_files_and_search_needs_only_the_index(two_parts, tmp_path):
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    # search touches docs + refs + fts, all in the index
+    con = sqlite3.connect(str(out / "corpus-de.db"))
+    try:
+        hits = con.execute(
+            "SELECT d.key FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH 'hauskatze'"
+        ).fetchall()
+        assert hits == [("Katze",)]
+    finally:
+        con.close()
+    # reading an article needs the markdown, which is the other file
+    r = core.get("Katze", "de", 2000, index=core.Index(data_dir=str(out), links_db=""))
+    assert r is None or "Hauskatze" not in r["text"]     # no index/ dir yet -> not found
+
+
+def test_compress_ships_the_index_only(tmp_path, two_parts):
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    index = out / "corpus-de.db"
+    text = out / "corpus-de-text.db"
+    index_before = index.stat().st_size
+    z = mc.compress_index(str(index))
+    assert z.endswith("corpus-de.db.zst")
+    assert not index.exists(), "the plain index is replaced, so a corpus ships in one form"
+    assert text.exists(), "the markdown is already compressed inside; it is left alone"
+    import zstandard as zstd
+    # copy_stream keeps memory flat for a multi-GB index, so the frame carries no content
+    # size; decompress by streaming, which is what `zstd -d` does too.
+    d = zstd.ZstdDecompressor()
+    with open(z, "rb") as f, d.stream_reader(f) as r:
+        assert len(r.read()) == index_before

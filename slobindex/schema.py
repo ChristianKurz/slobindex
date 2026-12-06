@@ -14,7 +14,8 @@ from __future__ import annotations
 
 # 1: per-article `md` blobs. 2: solid segments (`md_seg` + articles.seg/off/len).
 # 3: `pop` column and popularity ordering.
-SCHEMA_VERSION = 3
+# 4: index and text are separate files; `fts.rowid` is `docs.id`, not `articles.rowid`.
+SCHEMA_VERSION = 4
 
 
 def stamp(con):

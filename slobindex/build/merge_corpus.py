@@ -202,6 +202,9 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # Reading it back out of md_seg costs one decompression per segment.
         built = _build_fts(con)
         con.commit()
+        # Provenance, so a reader can say "this index is from November, that text from
+        # February" instead of quietly mixing two vintages. Both files carry it.
+        _stamp_provenance(con)
         before = os.path.getsize(out)
         # VACUUM, because dropping fts_stage now leaves a LOT to reclaim: the staged text
         # (first 1500 chars of markdown per article) is the largest table in a part, and
@@ -216,21 +219,110 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         stats[lang] = verify_one(con, os.path.basename(out), expected_segments)
         stats[lang]["fts_rows"] = built
         stats[lang]["vacuum_saved_mb"] = round((before - after) / 1e6, 1)
+        # Hand the markdown to its own file. The index is 81 % of the corpus and cannot be
+        # partially downloaded; the text is the small half and already zstd, so it can be
+        # re-fetched every month while the index stays put. See PLAN.md step 2.
+        text_path = _split_text(con, out, lang)
+        stats[lang]["text_mb"] = round(os.path.getsize(text_path) / 1e6, 1)
+        stats[lang]["index_mb"] = round(os.path.getsize(out) / 1e6, 1)
+        tcon = sqlite3.connect("file:%s?mode=ro" % text_path, uri=True)
+        try:
+            verify_one(con, os.path.basename(out), expected_segments, text_con=tcon)
+        finally:
+            tcon.close()
         if verbose:
             st = stats[lang]
             print("%s: %d articles, %d docs, %d edges, %.1f MB zstd (%d parts), "
-                  "vacuum reclaimed %.1f MB"
+                  "index %.1f MB + text %.1f MB, vacuum reclaimed %.1f MB"
                   % (lang, st["articles"], st["docs"], st["edges"],
-                     st["zst_bytes"] / 1e6, len(files), st["vacuum_saved_mb"]), flush=True)
+                     st["zst_bytes"] / 1e6, len(files), st["index_mb"], st["text_mb"],
+                     st["vacuum_saved_mb"]), flush=True)
         con.close()
     return stats
+
+
+def _stamp_provenance(con):
+    """Record the dump and build time in `meta`, for both files."""
+    import time
+    dump = ""
+    row = con.execute("SELECT vol FROM refs LIMIT 1").fetchone()
+    if row and row[0]:
+        m = re.search(r"(\d{8})", row[0])
+        dump = m.group(1) if m else ""
+    con.execute("INSERT OR REPLACE INTO meta VALUES('dump', ?)", (dump,))
+    con.execute("INSERT OR REPLACE INTO meta VALUES('built', ?)",
+                (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),))
+    con.commit()
+
+
+def compress_index(out, threads=4, level=19):
+    """Replace `out` with `<out>.zst` and return that path.
+
+    The markdown file is left alone: it is already zstd inside, so a second pass buys
+    1.18x for minutes of CPU. The index is uncompressed pages and whole-file zstd gets
+    4.59x on it — the one place the extra pass pays.
+    """
+    import zstandard as zstd
+    src = out[:-3] if out.endswith(".db") else out
+    dst = src + ".db.zst"
+    cctx = zstd.ZstdCompressor(level=level, threads=threads)
+    with open(out, "rb") as fin, open(dst, "wb") as fout:
+        cctx.copy_stream(fin, fout)
+    os.unlink(out)
+    return dst
+
+
+def _split_text(con, out, lang):
+    """Move `articles`' pointer table and `md_seg` into `<out stem>-text.db`.
+
+    The index keeps `refs`, `aliases`, `docs`, `edges`, `fts`, `meta`, `dict`. The text
+    file keeps `articles(key, seg, off, len)` (the pointer table, whose offsets only mean
+    something next to the segments), `md_seg`, and its own copy of the dictionary so it can
+    be decompressed without the index.
+
+    `pop`, `html_bytes` and `md_bytes` are not carried: the first has already been applied
+    (the file is ordered), the other two are build diagnostics, and none is read at query
+    time. Returns the text path.
+    """
+    stem = out[:-3] if out.endswith(".db") else out
+    text_path = stem + "-text.db"
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.unlink(text_path + suffix)
+        except OSError:
+            pass
+    con.execute("ATTACH DATABASE ? AS t", (text_path,))
+    con.executescript("""
+        CREATE TABLE t.articles(
+          key TEXT PRIMARY KEY, seg INTEGER NOT NULL, off INTEGER NOT NULL, len INTEGER NOT NULL);
+        CREATE TABLE t.md_seg(seg INTEGER PRIMARY KEY, data BLOB NOT NULL);
+        CREATE TABLE t.meta(name TEXT PRIMARY KEY, value TEXT);
+    """)
+    con.execute("INSERT INTO t.articles SELECT key, seg, off, len FROM articles")
+    con.execute("INSERT INTO t.md_seg SELECT seg, data FROM md_seg")
+    # the dictionary travels with the segments it decompresses
+    con.execute("CREATE TABLE t.dict(name TEXT PRIMARY KEY, lang TEXT, data BLOB)")
+    con.execute("INSERT INTO t.dict SELECT * FROM dict")
+    con.execute("INSERT INTO t.meta SELECT name, value FROM meta")
+    con.commit()
+    con.execute("DETACH DATABASE t")
+    # now drop them from the index and give its pages back
+    con.execute("DROP TABLE articles")
+    con.execute("DROP TABLE md_seg")
+    con.execute("DROP TABLE dict")
+    con.execute("DROP TABLE IF EXISTS fts_stage")
+    con.execute("VACUUM")
+    con.commit()
+    return text_path
 
 
 def _build_fts(con, indexed=1500, batch=20_000):
     """Build the contentless FTS from `md_seg`, one decompression per segment.
 
-    `fts.rowid` stays equal to `articles.rowid`; that is the only handle a contentless
-    FTS5 table gives, and it is why this runs *after* `_reorder_by_popularity`.
+    `fts.rowid` is `docs.id`: a stable per-article identity from the index file, not a
+    storage position. Keying it to `articles.rowid` would couple the index to the text
+    layout, so rebuilding the text would silently break search — the failure mode that has
+    already bitten the viewer and `hints` twice.
     """
     from .. import segments
 
@@ -241,9 +333,9 @@ def _build_fts(con, indexed=1500, batch=20_000):
         plain = segments.decompressor_for(con, None, cache).decompress(
             data, max_output_size=64 << 20)
         covered = 0
-        for key, off, ln, vol, b, i, rowid in con.execute(
-                "SELECT key, off, len, vol, bin, item, rowid FROM articles"
-                " WHERE seg=? ORDER BY off", (seg,)):
+        for key, off, ln, rowid in con.execute(
+                "SELECT a.key, a.off, a.len, d.id FROM articles a"
+                " JOIN docs d ON d.key = a.key WHERE a.seg=? ORDER BY a.off", (seg,)):
             # the article ranges must tile the segment: no gaps, no overlap, nothing past
             # the end. That is the exact statement of "these offsets belong to this
             # segment", and it costs nothing here because the bytes are already in hand.
@@ -252,18 +344,16 @@ def _build_fts(con, indexed=1500, batch=20_000):
                     "seg %d: %r starts at %d, expected %d" % (seg, key, off, covered))
             covered += ln
             text = plain[off:off + ln].decode("utf-8", "replace")[:indexed]
-            pending.append((key, vol, b, i, text, rowid))
+            pending.append((key, text, rowid))
             if len(pending) >= batch:
-                con.executemany(
-                    "INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,?)", pending)
+                con.executemany("INSERT INTO fts(key,text,rowid) VALUES(?,?,?)", pending)
                 inserted += len(pending)
                 pending = []
         if covered != len(plain):
             raise BuildError("seg %d: articles cover %d of %d bytes"
                              % (seg, covered, len(plain)))
     if pending:
-        con.executemany(
-            "INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,?)", pending)
+        con.executemany("INSERT INTO fts(key,text,rowid) VALUES(?,?,?)", pending)
         inserted += len(pending)
     return inserted
 
@@ -285,13 +375,19 @@ def _reorder_by_popularity(con):
     con.commit()
 
 
-def verify_one(con: sqlite3.Connection, name="corpus", expected_segments=None) -> dict:
-    """Structural invariants a merged corpus must satisfy."""
-    n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
+def verify_one(con: sqlite3.Connection, name="corpus", expected_segments=None,
+               text_con=None) -> dict:
+    """Structural invariants a merged corpus must satisfy.
+
+    `text_con` is the markdown half when the corpus has been split; without it the
+    articles and segments are expected in the same file.
+    """
+    t = text_con if text_con is not None else con
+    n = t.execute("SELECT count(*) FROM articles").fetchone()[0]
     d = con.execute("SELECT count(*) FROM docs").fetchone()[0]
     f = con.execute("SELECT count(*) FROM fts").fetchone()[0]
     e = con.execute("SELECT count(*) FROM edges").fetchone()[0]
-    zb = con.execute("SELECT coalesce(sum(length(data)),0) FROM md_seg").fetchone()[0]
+    zb = t.execute("SELECT coalesce(sum(length(data)),0) FROM md_seg").fetchone()[0]
     problems = []
     if n == 0:
         problems.append("no articles")
@@ -311,7 +407,7 @@ def verify_one(con: sqlite3.Connection, name="corpus", expected_segments=None) -
     # look fine until you read them. Counting is the exact check — the offsets themselves
     # are into the decompressed stream, which SQL cannot measure.
     if expected_segments is not None:
-        got = con.execute("SELECT count(*) FROM md_seg").fetchone()[0]
+        got = t.execute("SELECT count(*) FROM md_seg").fetchone()[0]
         if got != expected_segments:
             problems.append("%d segments, but the parts brought %d"
                             % (got, expected_segments))
@@ -358,9 +454,19 @@ def main(argv=None):
     ap.add_argument("--parts", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--compress", action="store_true",
+                    help="ship the index as .db.zst (the text is already compressed)")
     a = ap.parse_args(argv)
     try:
         stats = merge(a.parts, a.out)
+        if a.compress:
+            for name in sorted(glob.glob(os.path.join(a.out, "corpus-*.db"))):
+                if name.endswith("-text.db"):
+                    continue
+                z = compress_index(name)
+                print("compressed %s -> %s (%.1f MB)"
+                      % (os.path.basename(name), os.path.basename(z),
+                         os.path.getsize(z) / 1e6))
         split = split_large(a.out)
     except BuildError as e:
         sys.exit("merge: %s" % e)

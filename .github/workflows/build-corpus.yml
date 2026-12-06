@@ -270,8 +270,14 @@ jobs:
           echo "nproc=$(nproc)"
           echo "shard ${SHARD}/${SHARDS} of ${LANG_CODE} vol ${VOL}"
           echo "running: $ARGS"
+          mkdir -p "$RUNNER_TEMP/smoke/parts"
+          ARGS="$ARGS --db $RUNNER_TEMP/smoke/parts/corpus-part-$LANG_CODE-vol03-s1.db"
           uv run python -m slobindex.build.build_corpus $ARGS "$RUNNER_TEMP"/slobs/*.slob
-          ls -la "$db"
+          # A part is not a corpus: the index is built in the merge, and the markdown is
+          # split into its own file, so merge the single part before testing anything.
+          uv run python -m slobindex.build.merge_corpus \
+            --parts "$RUNNER_TEMP/smoke/parts" --out "$RUNNER_TEMP/smoke"
+          ls -la "$RUNNER_TEMP/smoke"
           du -h "$db"
 
       - name: Free the slob
@@ -355,14 +361,15 @@ jobs:
       - name: Build the smoke corpus (most-viewed first)
         env:
           LANG_CODE: ${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          VOL: ${{ steps.vol.outputs.vol }}
           POPULARITY: ${{ inputs.popularity || 'true' }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/smoke"
-          db="$RUNNER_TEMP/smoke/de.db"
+          part="$RUNNER_TEMP/smoke/parts/corpus-part-$LANG_CODE-vol${VOL}-s1.db"
+          mkdir -p "$RUNNER_TEMP/smoke/parts"
           # 500 is enough for the suite below and keeps the job to a couple of minutes;
           # the most-viewed articles are also the longest, so they set the rate.
-          ARGS="--db $db --lang $LANG_CODE --jobs 1 --limit 500"
+          ARGS="--db $part --lang $LANG_CODE --jobs 1 --limit 500"
           views="$RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv"
           if [ "$POPULARITY" = "true" ] && [ -s "$views" ]; then
             ARGS="$ARGS --popularity $views"
@@ -371,18 +378,23 @@ jobs:
             echo "::warning::no pageviews; the smoke corpus is in title order, not popularity order"
           fi
           uv run python -m slobindex.build.build_corpus $ARGS "$RUNNER_TEMP"/slobs/*.slob
-          ls -la "$db"
+          # A part is not a corpus: the index is built by the merge and the markdown is
+          # split into its own file, so merge this single part before testing anything.
+          uv run python -m slobindex.build.merge_corpus \
+            --parts "$RUNNER_TEMP/smoke/parts" --out "$RUNNER_TEMP/smoke"
+          ls -la "$RUNNER_TEMP/smoke"
 
       - name: Test the smoke corpus (real data)
         env:
-          SLOBINDEX_SMOKE_DB: ${{ runner.temp }}/smoke/de.db
+          SLOBINDEX_SMOKE_DB: ${{ runner.temp }}/smoke/corpus-de.db
         run: uv run pytest -m realcorpus -v
 
       - name: Upload the smoke corpus
         uses: actions/upload-artifact@v4
         with:
           name: smoke-corpus-${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
-          path: ${{ runner.temp }}/smoke/de.db
+          path: |
+            ${{ runner.temp }}/smoke/corpus-*.db
           retention-days: 14
           # A merged corpus is ~40 % already-compressed markdown and ~60 % uncompressed
           # FTS/doc/edge pages; measured, deflate shrinks it by ~24 %.
@@ -414,8 +426,10 @@ jobs:
           # All the logic is in slobindex.build.merge_corpus (covered by tests/);
           # this step only starts it.
           ls -la "$RUNNER_TEMP/parts"
+          # --compress ships the index as .db.zst: the markdown file is already zstd
+          # inside, so only the index pays for a pass (4.6x on it, ~1.2x on the text).
           uv run python -m slobindex.build.merge_corpus \
-            --parts "$RUNNER_TEMP/parts" --out "$RUNNER_TEMP/out"
+            --parts "$RUNNER_TEMP/parts" --out "$RUNNER_TEMP/out" --compress
 
       - name: Manifest
         run: |
@@ -444,6 +458,7 @@ jobs:
           # artifact to 34.7 GB for a 17.3 GB corpus).
           path: |
             ${{ runner.temp }}/out/corpus-*.db
+            ${{ runner.temp }}/out/corpus-*.db.zst
             ${{ runner.temp }}/out/corpus-*.db.part*
             ${{ runner.temp }}/out/MANIFEST.txt
           retention-days: 14

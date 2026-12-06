@@ -225,12 +225,12 @@ def _bm25_hits(con, terms, limit=40):
     match = " OR ".join('"%s"' % t for t in terms[:12])
     try:
         if _has_art(con):
-            # contentless fts: it stores terms, not rows — the title/address come from
-            # the text table via rowid, and bm25 is the only column it can give.
-            tbl = _text_table(con)
+            # contentless fts: it stores terms, not rows. `fts.rowid` is `docs.id`, a
+            # stable per-article id, so the join does not depend on where the text lives.
             rows = con.execute(
-                "SELECT a.key, a.vol, a.bin, a.item, bm25(fts, 1.0) FROM fts "
-                "JOIN %s a ON a.rowid = fts.rowid WHERE fts MATCH ? ORDER BY bm25(fts, 1.0) LIMIT ?" % tbl,
+                "SELECT d.key, d.vol, d.bin, d.item, bm25(fts, 1.0) FROM fts "
+                "JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ?"
+                " ORDER BY bm25(fts, 1.0) LIMIT ?",
                 (match, limit),
             ).fetchall()
         else:
@@ -260,15 +260,17 @@ def _decompress(con, blob, index=None):
 
 
 def _has_art(con, index=None):
-    """Does this index carry a text table we can join for snippets?
+    """Is this a corpus index (title table + contentless fts) rather than a slob index?
 
-    Two layouts are supported: `unified` (articles, the one-pass build) and the older
-    `art` shadow table. Both pair with a contentless fts, so the join is the same.
+    It probes `docs`, not `articles`: since the index/text split the markdown lives in
+    another file, and probing a table that is no longer there made search take the legacy
+    branch, where a contentless fts yields NULL for every column — search then died on a
+    NULL volume name.
     """
     index = index or _default
     key = segments.db_id(con)
     if key not in index.art_cache:
-        for probe in ("SELECT 1 FROM articles LIMIT 1", "SELECT 1 FROM art LIMIT 1"):
+        for probe in ("SELECT 1 FROM docs LIMIT 1", "SELECT 1 FROM art LIMIT 1"):
             try:
                 con.execute(probe).fetchone()
                 index.art_cache[key] = True
@@ -278,6 +280,47 @@ def _has_art(con, index=None):
         else:
             index.art_cache[key] = False
     return index.art_cache[key]
+
+
+def text_path(db):
+    """The markdown file that belongs next to a corpus: `<lang>.db` -> `<lang>-text.db`."""
+    return db[:-3] + "-text.db" if db.endswith(".db") else None
+
+
+def open_corpus(db):
+    """Open a corpus read-only, attaching its text file when it has one.
+
+    The index and the markdown are separate files: the index is 81 % of the corpus and
+    cannot be partially downloaded, while the text is the small half and can be re-fetched
+    on its own. Both are opened read-only, and `ATTACH` keeps every query on one
+    connection.
+    """
+    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    from .schema import SCHEMA_VERSION, version_of
+    got = version_of(con)
+    if got != SCHEMA_VERSION:
+        con.close()
+        raise ValueError("%s: schema version %d, this reader expects %d — rebuild it"
+                         % (os.path.basename(db), got, SCHEMA_VERSION))
+    tp = text_path(db)
+    if tp and os.path.exists(tp):
+        con.execute("ATTACH DATABASE ? AS text", ("file:%s?mode=ro" % tp,))
+    return con
+
+
+def md_source(con):
+    """(articles, md_seg) holding the markdown, schema-qualified, or (None, None).
+
+    Handles both layouts: a split corpus keeps them in the attached `text` database, an
+    older single-file corpus keeps them inline.
+    """
+    for arts, segs in (("text.articles", "text.md_seg"), ("articles", "md_seg")):
+        try:
+            con.execute("SELECT 1 FROM %s LIMIT 1" % arts)
+            return arts, segs
+        except sqlite3.OperationalError:
+            continue
+    return None, None
 
 
 def _text_table(con):
@@ -381,7 +424,7 @@ def search(q, lang=None, n=8, with_snippets=True, use_vectors=True, index=None):
 
     # An explicit lang means "this index only": dbs(lang) already filters.
     for db, lg in dbs(lang, index):
-        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con = open_corpus(db)
         pen = 1.0 if (prefer is None or lg == prefer) else OTHER_LANG
         for kind, key, vol, b, i, _s in _title_hits(con, qf, lang=lg, index=index):
             rank = 0
@@ -418,7 +461,7 @@ def search(q, lang=None, n=8, with_snippets=True, use_vectors=True, index=None):
         for h in ranked:
             lg = lang_of_vol(h["vol"])
             if lg not in cons:
-                cons[lg] = sqlite3.connect("file:%s?mode=ro" % os.path.join((index or _default).index_dir, "%s.db" % lg), uri=True)
+                cons[lg] = open_corpus(os.path.join((index or _default).index_dir, "%s.db" % lg))
             h["snippet"] = _snippet(cons[lg], h["title"], q, 420, index)
             if h["snippet"] is None:
                 h["snippet"] = best_snippet(h["vol"], h["bin"], h["item"], q, 420)
@@ -553,20 +596,17 @@ def norm_match(name, want):
 
 def _corpus_md(con, key, index):
     """Markdown for one title from the corpus, or None when only a slob index exists."""
-    try:
-        tbl = _text_table(con)
-    except sqlite3.OperationalError:
-        return None
-    if tbl != "articles":
+    arts, segs = md_source(con)
+    if arts is None:
         return None
     row = con.execute(
-        "SELECT seg, off, len FROM articles WHERE key=? LIMIT 1", (key,)
+        "SELECT seg, off, len FROM %s WHERE key=? LIMIT 1" % arts, (key,)
     ).fetchone()
     if not row:
         return None
     seg, off, ln = row
     if ln is not None and con.execute(
-            "SELECT 1 FROM md_seg WHERE seg=? LIMIT 1", (seg,)).fetchone():
+            "SELECT 1 FROM %s WHERE seg=? LIMIT 1" % segs, (seg,)).fetchone():
         # solid segment: one shared implementation, in segments.py. Only decompression
         # failures are tolerated here — a bare `except Exception` used to hide real bugs
         # (it swallowed a NameError and silently fell back to the slob path).
@@ -582,7 +622,7 @@ def _corpus_md(con, key, index):
 def get(title, lang=None, max_chars=12000, index=None, query=None, section=None):
     qf = fold(title)
     for db, lg in dbs(lang, index):
-        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con = open_corpus(db)
         r = con.execute(
             "SELECT key, vol, bin, item FROM refs WHERE norm=? LIMIT 1", (qf,)
         ).fetchone()
@@ -595,7 +635,7 @@ def get(title, lang=None, max_chars=12000, index=None, query=None, section=None)
         con.close()
         if r:
             url = wiki_url(r[0], lg)
-            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+            con = open_corpus(db)
             md = _corpus_md(con, r[0], index)
             con.close()
             if md:

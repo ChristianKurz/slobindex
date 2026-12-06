@@ -50,6 +50,9 @@ def make_index(path, lang="de", rows=None):
                     (b, key, key.casefold(), vol, b, i, None, None, key.replace(" ", "_")))
         con.execute("INSERT INTO fts(key,vol,bin,item,text,rowid) VALUES(?,?,?,?,?,(SELECT rowid FROM articles WHERE key=?))",
                     (key, vol, b, i, text, key))
+    from slobindex.schema import stamp
+
+    stamp(con)
     con.commit()
     con.close()
     return path
