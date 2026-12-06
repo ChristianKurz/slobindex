@@ -436,33 +436,40 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/out"
           {
-            # A file over the split threshold is replaced by its parts (the merger
-            # deletes the original), so exactly one form is ever uploaded. Reassembling
-            # restores the sha256 below.
-            for f in corpus-*.db.part00; do
-              [ -e "$f" ] && echo "reassemble ${f%.part00}: cat ${f%.part00}.part* > ${f%.part00}"
-            done
-            sha256sum corpus-*.db corpus-*.db.part* 2>/dev/null || true
-            cat corpus-*.db.part* 2>/dev/null > /tmp/rejoined.db || true
-            [ -s /tmp/rejoined.db ] && sha256sum /tmp/rejoined.db || true
+            echo "# sha256 of what this run published"
+            sha256sum corpus-*.db.zst corpus-*-text.db 2>/dev/null || true
+            sha256sum corpus-*.part* 2>/dev/null || true
+            echo
+            echo "# unpack:  zstd -d corpus-de.db.zst   -> index/<lang>.db"
+            echo "# keep the text beside it, unchanged -> index/<lang>-text.db"
           } > MANIFEST.txt
           cat MANIFEST.txt
           ls -la
 
-      - name: Upload the corpus
+      # Two artifacts, because they are updated on different schedules: the index is 81 %
+      # of the corpus and changes only on a rebuild, the markdown is the small half and is
+      # refreshed with every dump. One artifact would force an update to re-download both.
+      - name: Upload the index
         uses: actions/upload-artifact@v4
         with:
-          name: corpus-${{ inputs.lang || 'both' }}
-          # Exactly one of the first two globs matches: the merger deletes a file after
-          # splitting it, so a corpus is uploaded once, not twice (that doubled the
-          # artifact to 34.7 GB for a 17.3 GB corpus).
+          name: corpus-${{ inputs.lang || 'both' }}-index
           path: |
-            ${{ runner.temp }}/out/corpus-*.db
             ${{ runner.temp }}/out/corpus-*.db.zst
             ${{ runner.temp }}/out/corpus-*.db.part*
             ${{ runner.temp }}/out/MANIFEST.txt
           retention-days: 14
-          # A merged corpus is ~40 % already-compressed markdown and ~60 % uncompressed
-          # FTS/doc/edge pages; measured, deflate shrinks it by ~24 %.
-          compression-level: 6
+          # the member is a zstd frame: deflating it would burn minutes for nothing
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload the text
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-${{ inputs.lang || 'both' }}-text
+          path: |
+            ${{ runner.temp }}/out/corpus-*-text.db
+            ${{ runner.temp }}/out/corpus-*-text.db.part*
+          retention-days: 14
+          # the segments inside are zstd already; deflate would only shave the metadata
+          compression-level: 0
           if-no-files-found: error

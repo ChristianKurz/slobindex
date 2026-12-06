@@ -88,3 +88,30 @@ def test_third_party_actions_are_pinned_to_a_commit(path):
                 continue                      # first-party, major tag is accepted
             assert len(ref.split("#")[0].strip()) == 40, \
                 "%s: %s is not pinned to a commit SHA" % (os.path.basename(path), uses)
+
+
+def test_the_two_corpus_files_are_published_as_separate_artifacts():
+    """They are refreshed on different schedules, so they must be downloadable apart.
+
+    One artifact containing both would force a monthly text update to re-download the
+    index as well — which is 81 % of the corpus and does not change.
+    """
+    import os
+
+    path = [p for p in WORKFLOWS if os.path.basename(p) == "build-corpus.yml"][0]
+    doc = _load(path)
+    uploads = [s for s in doc["jobs"]["merge"]["steps"]
+               if str(s.get("uses", "")).startswith("actions/upload-artifact")]
+    names = [s["with"]["name"] for s in uploads]
+    paths = [" ".join(s["with"]["path"]) if isinstance(s["with"]["path"], list) else s["with"]["path"]
+             for s in uploads]
+    assert any(n.endswith("-index") for n in names), names
+    assert any(n.endswith("-text") for n in names), names
+    # and each carries only its own file
+    idx = [p for n, p in zip(names, paths) if n.endswith("-index")][0]
+    txt = [p for n, p in zip(names, paths) if n.endswith("-text")][0]
+    assert ".db.zst" in idx and "-text.db" not in idx
+    assert "-text.db" in txt and ".db.zst" not in txt
+    # neither re-deflates already-compressed data
+    for s in uploads:
+        assert s["with"]["compression-level"] == 0, s["with"]["name"]
