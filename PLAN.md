@@ -333,65 +333,62 @@ Conclusions, so nobody re-runs this:
 - Level-19 compression costs ~35 MB of working memory on a 30 MB segment, so 4 workers
   stay well under the phone's budget.
 
-### Phase 3 — chunked distribution (revised after measuring)
+### Phase 3 — split index from text; no chunks (decided, prototyped)
 
-Measured on build #33 (de, dump 20261101): **1 135 600 articles, 8.44 GB on disk,
-7 432 bytes/article**, 6 257 954 popularity titles.
+**Chunks are dropped.** The markdown is the small half (1.57 GB of 8.44 GB for de) and it
+is already zstd; re-downloading all of it is cheaper than the chunk machinery, the
+partial-update bookkeeping and the "which chunk is missing" state. The index is the other
+81 % and cannot be sliced usefully, so chunking the text would buy at most 19 %.
 
-| chunk target | articles/chunk | chunks |
+**Instead: two files, updated independently.**
+
+| file | holds | size (de) |
 |---|---|---|
-| 200 MB | ~26 900 | **42** |
-| 500 MB | ~67 300 | 16 |
-| 1800 MB (today) | ~242 200 | 4 |
+| `corpus-<lang>-index.db` | `refs`, `aliases`, `docs`, `edges`, `fts`, `meta`, `dict` | 6.87 GB raw → ~1.5 GB as `.db.zst` |
+| `corpus-<lang>-text.db` | `articles(key, seg, off, len)`, `md_seg` | 1.57 GB, already zstd |
 
-**What changes from the original 4-step plan, and why.** The plan said "one build job per
-chunk, reads its chunk's articles". That is not feasible on a hosted runner: popularity
-is global, so almost every chunk needs articles from *all three* volumes (13 GB of slobs
-each), and 12 parallel jobs would need ~156 GB against 92 GB of disk. Building stays
-**volume-major** (each job opens one 4.2 GB volume); chunking moves to the assemble step,
-which sees the whole corpus.
+A monthly update then re-downloads **1.57 GB** instead of 4.95 GB and rebuilds nothing.
+The search index, the link graph and the coordinates stay until a deliberate rebuild.
 
-Two things this fixes for real:
+**It works, and the prototype is the proof.** One schema change is required: the FTS must
+be keyed by a *stable* per-article id, not by storage position.
 
-- Today's `split -b 1800M` cuts the file at a **byte boundary**, which can land inside a
-  solid segment, i.e. mid-article. Cutting at article boundaries costs nothing and makes
-  "the first chunk holds the top N articles" exactly true.
-- Chunk identity becomes an artifact (`chunk_assign.tsv`) instead of an accident of file
-  size, which is what dated chunk versions (Phase 6) need.
+- today: `fts.rowid = articles.rowid` — `articles` is the pointer table, so rebuilding the
+  text renumbers every rowid and silently breaks search (exactly the class of bug that hit
+  the viewer and `hints`).
+- needed: `fts.rowid = docs.id`. `docs` already exists, is keyed by title and has an
+  integer id, so it is the identity table the design wants. Then lookups go
+  index → `docs.key` → text file's own pointer table.
 
-**Steps**
+Prototype (1600 real articles): index.db 2.37 MB built from the original layout, text.db
+34.44 MB re-segmented **in a different order with different offsets**; searching the index
+returned titles and their content was read correctly from the rebuilt text
+(`Kreiszahl` at seg 1 / off 25 961 810 in the new layout). Nothing needed to agree.
 
-6. **`plan`** (already exists) gains a global rank list: `title -> rank` from the
-   pageviews file, ties broken by folded title so it is deterministic for a dump+month.
-   Emitted as `rank.tsv` and uploaded (a few MB), not `chunk_assign.tsv` yet — exact
-   chunk boundaries need real sizes.
+**What goes stale, and why it is "good enough".**
+- *Search terms*: the index holds the terms of the dump it was built from. Terms added later
+  cannot be found; terms since removed still match, and `_snippet` falls back to the
+  article's opening when the term is gone from the text. Between monthly dumps most terms
+  persist.
+- *Links* (`edges`): built from the old text, so renamed or new targets are missing and
+  deleted ones dangle. `aliases` already carries redirects, which bounds the damage.
+- *Coordinates, titles*: barely change.
 
-7. **`volume` + `merge`** stay as they are: parts carry `pop`, the merge orders by
-   `pop DESC, key` and VACUUMs. No change, no new failure modes.
+The failure mode is drift, not corruption, so it must be **visible**: both files record their
+dump date in `meta`, and the reader reports a mismatch instead of quietly mixing them. A
+full index rebuild stays a deliberate, occasional act (quarterly, say).
 
-8. **`assemble`** (new job, after merge) does the chunking:
-   - walks `articles` in rank order, re-segments in that order (so a chunk is a
-     contiguous rank range), and writes `chunk-NN.db` files of ~200 MB with
-     `articles` + `md_seg` for that range;
-   - writes a small `spine.db` with `refs`, `aliases`, `docs`, `edges`, `meta` and a
-     `chunks(id, key_from, key_to, rank_from, rank_to, bytes, sha256)` table, so a reader
-     can resolve a title to a chunk it may not have downloaded;
-   - writes `chunk_assign.tsv` (chunk_id, key, rank, seg, off, len) — the single source
-     of truth the reader and Phase 6 both use.
-   - Exit: `sum(chunk bytes) + spine == merged size` and every article appears in exactly
-     one chunk.
+**Work this implies** (small, no new architecture):
+1. `merge_corpus` writes the two files; FTS rows are built `JOIN docs d ON d.key = s.key`
+   and keyed `rowid = d.id` instead of `a.rowid`.
+2. `core`/viewer open the index for search and the text for content; search resolves
+   `docs.key` and the text file supplies `seg/off/len`.
+3. `meta` gains `dump:` and `built:` per file; the reader warns when they differ.
+4. The artifact is `.db.zst` per file (index compressed once at 4.59x, text as-is).
 
-   Cost: re-segmenting is a full zstd-19 pass over 8.44 GB. At the measured ~4.3x ratio
-   and level-19 speed that is ~15-20 min on one core, or ~5 min across four — inside the
-   job even with the merge's VACUUM already paid.
-
-**Open question to settle before implementing #8:** are chunks *standalone SQLite files*
-(a reader can open chunk 7 and read its articles) or *byte ranges of one file* (an
-article is readable only once the whole file is present)? Standalone is what makes
-Phase 6 ("attach the newest chunks, fall back to older ones") work at all, and it is the
-design above. Byte ranges are simpler and match today's artifact layout, but then a
-partial download cannot serve any article until the file is whole — which defeats the
-point of chunking for a phone.
+Longer measurements belong in CI, not on the phone: recall at 800 vs 1500 indexed
+characters, and the compression effect of segment order at full scale (2.7 % on 300
+articles, so probably not worth changing).
 
 ### Phase 4 — distribution
 
