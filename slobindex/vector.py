@@ -88,6 +88,3 @@ class VecIndex:
             if v == vol:
                 return lg
         return None
-
-    def lead_of(self, vol, bin, item):
-        return None
