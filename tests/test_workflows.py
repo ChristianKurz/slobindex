@@ -210,3 +210,36 @@ def test_the_pageviews_extract_stays_in_the_cached_directory():
     assert uploaded.startswith(cached_dir + "/"), (uploaded, cached_dir)
     run = [s for s in steps if s.get("name") == "Fetch pageviews"][0]["run"]
     assert "mv " not in run, "a step must not move the extracts out of the cached directory"
+
+
+def test_every_action_runs_on_a_supported_node():
+    """GitHub forces node20 actions onto node24 and warns on every run.
+
+    The warning named `actions/download-artifact@v4` and `actions/cache@v4`; the first was
+    already bumped, the second was added by hand at an old major. Pin the *runtime*, not the
+    version number: `using:` in the action's own action.yml is the thing that matters.
+    """
+    import urllib.request
+
+    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
+    seen = {}
+    for job in doc["jobs"].values():
+        for step in job.get("steps", []):
+            uses = step.get("uses")
+            if uses:
+                seen[uses] = True
+    for uses in seen:
+        spec = uses.split("  #")[0].strip()
+        if not spec.startswith("actions/"):
+            continue                     # third-party ones are pinned to a SHA we trust
+        repo, _, ref = spec.partition("@")
+        url = "https://raw.githubusercontent.com/%s/%s/action.yml" % (repo, ref)
+        try:
+            text = urllib.request.urlopen(
+                urllib.request.Request(url, headers={"User-Agent": "slobindex"}), timeout=20
+            ).read().decode()
+        except Exception:
+            continue                     # offline: the other workflow tests still run
+        using = next((ln.split("using:")[1].strip().strip('\'"') for ln in text.splitlines()
+                      if "using:" in ln), "")
+        assert "node20" not in using, "%s runs on %s; bump it" % (spec, using)

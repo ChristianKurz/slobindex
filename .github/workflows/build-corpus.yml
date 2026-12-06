@@ -132,7 +132,7 @@ jobs:
       - name: Cache the pageviews extract
         id: pvcache
         if: ${{ inputs.popularity != 'false' }}
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/views
           # Immutable per (code version, month, language set): a finished month's file never
