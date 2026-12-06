@@ -205,24 +205,19 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # Provenance, so a reader can say "this index is from November, that text from
         # February" instead of quietly mixing two vintages. Both files carry it.
         _stamp_provenance(con)
-        before = os.path.getsize(out)
-        # VACUUM, because dropping fts_stage now leaves a LOT to reclaim: the staged text
-        # (first 1500 chars of markdown per article) is the largest table in a part, and
-        # without this the shipped file keeps those pages as freelist. Measured on the
-        # dewiki merge: 17.35 GB file, 2444466 free pages (10.01 GB) — 58 % of the file
-        # was dead. The old comment claimed there was "little to reclaim"; that was true
-        # before fts_stage was introduced. Peak disk is file + compacted copy
-        # (~17 + 7 GB), well inside a runner's 92 GB.
-        con.execute("VACUUM")
-        con.commit()
-        after = os.path.getsize(out)
         stats[lang] = verify_one(con, os.path.basename(out), expected_segments)
         stats[lang]["fts_rows"] = built
-        stats[lang]["vacuum_saved_mb"] = round((before - after) / 1e6, 1)
         # Hand the markdown to its own file. The index is 81 % of the corpus and cannot be
         # partially downloaded; the text is the small half and already zstd, so it can be
         # re-fetched every month while the index stays put. See PLAN.md step 2.
+        #
+        # Only ONE vacuum, inside _split_text. There used to be a second one here to
+        # reclaim the dropped `fts_stage`; parts stopped shipping that, so it rewrote a
+        # multi-GB file to free nothing, and the split's vacuum reclaims whatever the
+        # reorder left behind anyway.
+        before = os.path.getsize(out)
         text_path = _split_text(con, out, lang)
+        stats[lang]["vacuum_saved_mb"] = round((before - os.path.getsize(out)) / 1e6, 1)
         stats[lang]["text_mb"] = round(os.path.getsize(text_path) / 1e6, 1)
         stats[lang]["index_mb"] = round(os.path.getsize(out) / 1e6, 1)
         tcon = sqlite3.connect("file:%s?mode=ro" % text_path, uri=True)
