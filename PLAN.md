@@ -215,6 +215,60 @@ instead derive the FTS from `md_seg` (decompress each segment once, index its fi
 chars), which removes the table from the parts entirely and makes the trailing VACUUM
 unnecessary. Cost: one extra decompression pass over the corpus at merge time.
 
+### The 81 % that is not compressed: measured, and the answer is "leave it"
+
+Only 18.6 % of the merged corpus is `md_seg` (zstd); the other 81 % — FTS b-tree, `docs`,
+`refs`, `articles`, `edges`, indexes — is plain SQLite pages. Question: compress that too?
+
+Measured on a merged local corpus, isolating the metadata pages with `dbstat.pageno` and
+compressing them three ways (8.80 MB of metadata pages):
+
+| method | result |
+|---|---|
+| whole-file zstd -19 | 1.92 MB — **4.59x** |
+| whole-file deflate -6 (what the artifact does today) | 4.85 MB — 1.81x |
+| **per-page zstd -19 (what a page VFS would do)** | 5.08 MB — **1.73x** |
+
+A page-level VFS — `mlin/sqlite_zstd_vfs` style, compressing each 4096-byte page as SQLite
+writes it — makes it **worse than the deflate we already get free in the artifact**, because
+per-page framing throws away every cross-page match and a b-tree's pages are highly
+redundant. 1 µs/page to decompress (1 M pages/s) would have been affordable; it is simply
+not worth buying. `phiresky/sqlite-zstd` (row-level, dictionary) needs a loadable Rust
+extension and a table→view rewrite, which would put the indexed columns behind a view and
+break the lookups everything depends on.
+
+**Consequence: ship whole-file zstd, not a page VFS.** Compressing the `.db` once at merge
+time reaches the 4.59x on the metadata that random access cannot, and GitHub serves the
+result as a stored member with no further work:
+
+| | download |
+|---|---|
+| today (zip deflate of the .db) | 4.95 GB |
+| `.db.zst` inside the artifact | **~3.1 GB** (estimated: 1.57 GB md_seg + ~1.5 GB metadata) |
+
+Cost: one zstd -19 pass over 8.44 GB. Measured **4.1 MB/s on 4 threads → ~34 min**, inside
+the merge job's 240-minute budget.
+
+**And the file never needs to be in RAM.** SQLite reads pages on demand: the default page
+cache is 2 MB (`cache_size = -2000` KiB) and `mmap_size` is 0. Measured: querying a 52 MB
+corpus (50 segment reads + a range scan) peaked at 38 MB RSS, of which 25 MB was the one
+decompressed segment. So compacting the file buys installed size and download size, not
+memory — there is no memory pressure forcing compression.
+
+### FTS5 options: bm25 is what you pay for
+
+Rebuilding the index from the same text, on 1600 real articles:
+
+| index | size | bm25 |
+|---|---|---|
+| `detail=full` (today) | 1.72 MB | works |
+| `detail=column` | 1.11 MB (−35 %) | **returns -0.0 for every hit** |
+| `detail=none` | 0.72 MB (−58 %) | **returns -0.0 for every hit** |
+
+Term frequency comes from the stored positions, so dropping them costs bm25 entirely —
+`MATCH` still finds the same documents (verified: 8 and 9 hits), they just stop being
+rankable. Not worth it: bm25 is one of the three signals in the RRF ranking.
+
 ### Solid segments: compressor settings measured (decided)
 
 Run on 30.4 MB of real markdown (643 dewiki articles converted through `wikitext`),
