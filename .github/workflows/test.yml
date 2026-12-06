@@ -61,7 +61,19 @@ jobs:
         run: uv run ty check
 
       - name: Test (fast suite)
-        run: uv run pytest -q
+        # One pytest process per file. A single `pytest -q` once sat for 20+ minutes with
+        # no output, and GitHub does not serve logs for an in-progress job, so there was
+        # no way to tell which file was stuck. Per file, the last group in the log (and
+        # the annotation) names it, and one bad file cannot hide the other results.
+        run: |
+          set -uo pipefail
+          failed=0
+          for f in tests/test_*.py; do
+            echo "::group::$f"
+            uv run pytest -q "$f" || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
 
   slow:
     # Opens a real 1.3 GB .slob, so it needs the download and the time.
