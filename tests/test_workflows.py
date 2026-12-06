@@ -108,8 +108,8 @@ def test_the_two_corpus_files_are_published_as_separate_artifacts():
     assert any(n.endswith("-index") for n in names), names
     assert any(n.endswith("-text") for n in names), names
     # and each carries only its own file
-    idx = [p for n, p in zip(names, paths) if n.endswith("-index")][0]
-    txt = [p for n, p in zip(names, paths) if n.endswith("-text")][0]
+    idx = [p for n, p in zip(names, paths, strict=True) if n.endswith("-index")][0]
+    txt = [p for n, p in zip(names, paths, strict=True) if n.endswith("-text")][0]
     assert ".db.zst" in idx and "-text.db" not in idx
     assert "-text.db" in txt and ".db.zst" not in txt
     # neither re-deflates already-compressed data
