@@ -88,6 +88,8 @@ jobs:
               dest = os.path.join("jxl-sample", hashlib.sha1(u.encode()).hexdigest())
               if os.path.exists(dest):
                   return open(dest, "rb").read()
+              # a renamed or deleted file must skip, not kill a 50-image run; only 429 and
+              # 5xx are worth retrying
               for attempt in range(5):
                   try:
                       d = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
@@ -95,11 +97,14 @@ jobs:
                       time.sleep(0.1)
                       return d
                   except urllib.error.HTTPError as e:
-                      if e.code != 429:
-                          raise
+                      if e.code not in (429, 500, 502, 503, 504):
+                          print("  dead sample (%d): %s" % (e.code, u[-60:]))
+                          return None
                       time.sleep(2 ** attempt)
-                  except Exception:
-                      break
+                  except Exception as e:
+                      if attempt == 4:
+                          print("  fetch failed (%s): %s" % (type(e).__name__, u[-60:]))
+                      time.sleep(1)
               return None
           print("sample: %d committed URLs" % len(urls))
 
