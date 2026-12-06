@@ -67,6 +67,9 @@ jobs:
         # the annotation) names it, and one bad file cannot hide the other results.
         run: |
           set -uo pipefail
+          # GitHub runs `run:` blocks with `bash -e`; a per-file rc is handled below, and
+          # pytest exits 5 when a marker filter selects nothing, which is not a failure.
+          set +e
           failed=0
           for f in tests/test_*.py; do
             echo "::group::$f"
