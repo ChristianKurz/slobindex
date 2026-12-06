@@ -213,7 +213,10 @@ def main():
     ap.add_argument("--outdir", default=".")
     ap.add_argument("--detail", default="passes", choices=sorted(DETAIL))
     ap.add_argument("--reference", default=None,
-                    help="PNG to score against with ssimulacra2, if installed")
+                    help="PNG to score against, at its own size")
+    ap.add_argument("--compare-jpeg", type=int, default=None, metavar="Q",
+                    help="build a 330px JPEG at quality Q from the reference and score the "
+                         "prefix that costs the same number of bytes — the like-for-like test")
     ap.add_argument("--lib", default=None)
     a = ap.parse_args()
 
@@ -235,6 +238,21 @@ def main():
         from PIL import Image
         ref = Image.open(a.reference).convert("RGB")
 
+    # Like-for-like: what does the *whole* 330px q30 JPEG cost, and how does a prefix of the
+    # 960px file of the same size compare? That is the store decision, not the raw curve.
+    baseline_bytes = None
+    if a.compare_jpeg is not None and ref is not None:
+        from PIL import Image
+        jpg = os.path.join(a.outdir, "baseline-q%d.jpg" % a.compare_jpeg)
+        small = os.path.join(a.outdir, "baseline-q%d-330.png" % a.compare_jpeg)
+        ref.resize((330, max(1, round(330 * ref.height / ref.width))), Image.LANCZOS) \
+            .save(jpg, "JPEG", quality=a.compare_jpeg, optimize=True, progressive=True)
+        Image.open(jpg).convert("RGB").save(small, "PNG")
+        baseline_bytes = os.path.getsize(jpg)
+        print("  baseline: 330px JPEG q%d = %d bytes   %s"
+              % (a.compare_jpeg, baseline_bytes, score_like(a.reference, small)))
+        budgets.append(baseline_bytes)
+
     for budget in budgets:
         raw, size, note = decode_prefix(lib, data[:budget], a.detail)
         name = os.path.join(a.outdir, "%s-%d.png" % (os.path.splitext(os.path.basename(a.jxl))[0],
@@ -247,6 +265,8 @@ def main():
             small = os.path.join(a.outdir, "cmp-%d.png" % budget)
             Image.open(made).resize(ref.size).save(small)
             line += "   " + score_like(a.reference, small)
+            if baseline_bytes and budget == baseline_bytes:
+                line += "   <-- same bytes as the 330px JPEG baseline"
         elif not made:
             line += "   no image"
         print(line)
