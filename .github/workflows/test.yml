@@ -36,7 +36,6 @@ jobs:
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
-          version: "0.13.12"
           # Explicit, so the action never asks the GitHub API for "latest" — that call
           # failing took out a whole volume job on build #32.
           version: "0.13.12"
@@ -74,6 +73,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
+          version: "0.13.12"
 
       - name: Install the package
         run: |
