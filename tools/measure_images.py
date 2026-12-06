@@ -277,6 +277,8 @@ def report(rows):
 
 
 def main():
+    global WIDTHS, DISTS, JPEG_Q, EFFORT
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sample", default="tests/data/jxl-sample.json")
     ap.add_argument("--out", default="jxl-truncation.json")
@@ -292,7 +294,6 @@ def main():
                     help="write the 960px progressive JXLs here for offline prefix testing")
     a = ap.parse_args()
 
-    global WIDTHS, DISTS, JPEG_Q, EFFORT
     WIDTHS = tuple(int(x) for x in a.widths.split(",") if x.strip())
     DISTS = tuple(x.strip() for x in a.dists.split(",") if x.strip())
     JPEG_Q = tuple(int(x) for x in a.qualities.split(",") if x.strip())
