@@ -103,6 +103,15 @@ jobs:
               except Exception:
                   return None
 
+          def load_ref(u):
+              """Largest source we can actually get: Wikimedia refuses to upscale, so a
+              fixed 1600px request 404s or silently returns the original."""
+              for w in (REF_WIDTH, 1280, 1024):
+                  im = load(at_width(u, w))
+                  if im is not None and im.width >= 640:
+                      return im
+              return load(u)
+
           def score(refp, png):
               return float(compute_ssimulacra2(refp, png))
 
@@ -135,7 +144,7 @@ jobs:
 
           rows, skipped = [], 0
           for n, u in enumerate(urls, 1):
-              big = load(at_width(u, REF_WIDTH))          # ground truth first
+              big = load_ref(u)                           # ground truth first
               if big is None:
                   skipped += 1
                   continue
@@ -146,8 +155,9 @@ jobs:
               row = {"src": big.size, "wide": {}}
               for w in WIDTHS:
                   im = load(at_width(u, w))
-                  # Wikimedia refuses to upscale: a thumb narrower than asked is a real result
-                  if im is None or im.width < w * 0.9:
+                  # a thumb narrower than asked means Wikimedia refused to upscale; a thumb
+                  # *wider* than the reference would be judged against a blurrier truth
+                  if im is None or im.width < w * 0.9 or im.width > big.width * 1.02:
                       row["wide"][str(w)] = None
                       continue
                   srcp = os.path.join(work, "i%d_w%d.png" % (n, w))
