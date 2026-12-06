@@ -1,0 +1,139 @@
+# Run the converter against the newest pandoc *nightly*, not the released version.
+#
+# Why: three MediaWiki-reader bugs that cost us whole articles are fixed on pandoc `main`
+# but not in a release yet (as of 3.14, 2026-11-11):
+#   #12189  comment after a `{|` opener      fixed by 98fdc4e
+#   #12191  `=` inside table cell content    fixed by a31c79d
+#   #12193  template on its own line in a table — still open
+# Two of those are the reason `clean()` strips comments and `repair()` drops template rows.
+# This job says, on a schedule, whether the workarounds are still needed and whether a
+# nightly breaks anything else we depend on. It is informational: it never fails the build
+# on the upstream status, only on our own tests failing.
+name: pandoc-nightly
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"          # Mondays 06:00 UTC
+
+# Least privilege: reads this repo and the public pandoc repo's artifacts.
+permissions:
+  contents: read
+
+concurrency:
+  group: pandoc-nightly
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build --extra dev
+
+      - name: Download the newest pandoc nightly
+        id: nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEST: ${{ runner.temp }}/pandoc
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import io, json, os, urllib.request, zipfile
+          tok = os.environ["GH_TOKEN"]
+          dest = os.environ["DEST"]
+          def api(path):
+              req = urllib.request.Request("https://api.github.com" + path,
+                  headers={"Authorization": "Bearer " + tok,
+                           "Accept": "application/vnd.github+json",
+                           "User-Agent": "slobindex-ci"})
+              return json.load(urllib.request.urlopen(req, timeout=60))
+          # the workflow id, then its newest successful run
+          wfs = api("/repos/jgm/pandoc/actions/workflows?per_page=50")["workflows"]
+          wf = next(w for w in wfs if w["name"] == "Nightly")
+          runs = api("/repos/jgm/pandoc/actions/workflows/%d/runs"
+                     "?per_page=20&status=success" % wf["id"])["workflow_runs"]
+          run = runs[0]
+          print("nightly run #%s from %s (%s)" % (run["run_number"], run["head_sha"][:8],
+                                                 run["created_at"][:19]))
+          arts = api("/repos/jgm/pandoc/actions/runs/%d/artifacts?per_page=50" % run["id"])["artifacts"]
+          art = next(a for a in arts if a["name"] == "nightly-linux")
+          # the API redirects to blob storage, which rejects a forwarded token
+          opener = urllib.request.build_opener(type("R", (urllib.request.HTTPRedirectHandler,), {
+              "redirect_request": lambda *a, **k: None})())
+          try:
+              opener.open(urllib.request.Request(art["archive_download_url"],
+                          headers={"Authorization": "Bearer " + tok, "User-Agent": "x"}))
+          except urllib.error.HTTPError as e:
+              if e.code not in (301, 302, 303, 307, 308):
+                  raise
+              blob = e.headers["location"]
+          data = urllib.request.urlopen(urllib.request.Request(
+              blob, headers={"User-Agent": "x"}), timeout=300).read()
+          os.makedirs(dest, exist_ok=True)
+          with zipfile.ZipFile(io.BytesIO(data)) as zf:
+              zf.extractall(dest)
+              print("unpacked:", ", ".join(zf.namelist()[:4]))
+          # the archive unpacks into a dated subdirectory, not flat
+          for root, _dirs, files in os.walk(dest):
+              if "pandoc" in files:
+                  bin_dir = root
+                  break
+          else:
+              raise SystemExit("no pandoc binary in the nightly archive")
+          os.chmod(os.path.join(bin_dir, "pandoc"), 0o755)
+          print("bin dir:", bin_dir)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("dir=%s\n" % bin_dir)
+          PY
+          ls -la "${{ steps.nightly.outputs.dir }}"
+          "${{ steps.nightly.outputs.dir }}/pandoc" --version | head -2
+
+      - name: Our converter tests against the nightly
+        env:
+          PANDOC_DIR: ${{ steps.nightly.outputs.dir }}
+        run: |
+          set -euo pipefail
+          PATH="$PANDOC_DIR:$PATH" uv run pytest tests/test_wikitext.py -q
+
+      - name: Where the upstream fixes stand
+        env:
+          PANDOC_DIR: ${{ steps.nightly.outputs.dir }}
+        run: |
+          set -euo pipefail
+          PATH="$PANDOC_DIR:$PATH" python3 - <<'PY'
+          import subprocess, sys
+
+          CASES = [
+              ("#12189 comment after a `{|` opener",
+               ["{| class=\"wikitable\"<!-- c -->", "| a || b", "|}"],
+               "clean() strips HTML comments"),
+              ("#12191 `=` inside table cell content",
+               ["{| class=\"wikitable\"", "|-", "| i = 316 Cent|| x", "|}"],
+               "no workaround — this was our last article-loss class"),
+              ("#12193 template on its own line in a table",
+               ["{| class=\"wikitable\"", "|-", "{{Element|x}}", "|}"],
+               "repair() drops the template row"),
+          ]
+          fixed = []
+          for name, lines, workaround in CASES:
+              p = subprocess.run(["pandoc", "-f", "mediawiki", "-t", "markdown"],
+                                 input="\n".join(lines), capture_output=True, text=True)
+              ok = p.returncode == 0
+              print("%-46s %s" % (name, "FIXED" if ok else "still broken"))
+              if ok:
+                  fixed.append((name, workaround))
+          if fixed:
+              for name, workaround in fixed:
+                  print("::warning::%s is fixed upstream — %s can be removed" % (name, workaround))
+          PY
