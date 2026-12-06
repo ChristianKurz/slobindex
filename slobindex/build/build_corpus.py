@@ -347,6 +347,10 @@ def _build_volume(con, cctx, slob_path, lang, next_id, limit, verbose, scratch,
             last_report = 0.0
             last_pct = [-10]   # per-volume, so annotations restart for each volume
             total = len(chunks) * chunk_size
+            # With --limit the pool stops early, so an ETA against the whole volume is a
+            # lie: a 2000-article smoke build of the *most-viewed* articles reported
+            # "ETA 1595 min" while it needed ten. Target what the run will actually do.
+            target = min(total, limit * jobs) if limit else total
             for done, _ in enumerate(pool.imap_unordered(_convert_chunk, chunks, chunksize=1), 1):
                 # Time-based reporting: a stalled pool must be visible within a minute,
                 # not after the next count milestone. CI logs are the only window we
@@ -357,13 +361,15 @@ def _build_volume(con, cctx, slob_path, lang, next_id, limit, verbose, scratch,
                     arts = done * chunk_size
                     elapsed = now - t0
                     rate = arts / elapsed if elapsed else 0
-                    eta = (total - arts) / rate / 60 if rate else 0
-                    print("  %s: %d/%d chunks, ~%d/%d articles, %.1f art/s, ETA %.0f min"
-                          % (vol, done, len(chunks), arts, total, rate, eta), flush=True)
+                    eta = (target - arts) / rate / 60 if rate else 0
+                    suffix = " of %d in volume" % total if target != total else ""
+                    print("  %s: %d/%d chunks, ~%d/%d articles%s, %.1f art/s, ETA %.0f min"
+                          % (vol, done, len(chunks), arts, target, suffix, rate, eta),
+                          flush=True)
                     # ::notice:: annotations appear on the run page and survive the
                     # log truncation GitHub applies to long steps.
-                    if os.environ.get("GITHUB_ACTIONS") and total:
-                        pct = 100 * arts // total
+                    if os.environ.get("GITHUB_ACTIONS") and target:
+                        pct = 100 * arts // target
                         if pct >= last_pct[0] + 10:
                             last_pct[0] = pct
                             print("::notice::%s %d%% (%d articles, %.1f art/s, ETA %.0f min)"
@@ -386,7 +392,8 @@ def _build_volume(con, cctx, slob_path, lang, next_id, limit, verbose, scratch,
                 arts = i * chunk_size
                 rate = arts / max(now - t0, 1)
                 print("  %s: %d/%d chunks, ~%d/%d articles, %.1f art/s, ETA %.0f min"
-                      % (vol, i, len(chunks), arts, total, rate, (total - arts) / max(rate, 0.1) / 60),
+                      % (vol, i, len(chunks), arts, min(total, limit or total), rate,
+                         (min(total, limit or total) - arts) / max(rate, 0.1) / 60),
                       flush=True)
         n = _merge_workers(con, scratch, vol, next_id, verbose)
 
