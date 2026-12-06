@@ -90,6 +90,10 @@ def fetch_many(langs, month, out_paths, stream=None):
     pbzip2/lbzip2 spread it over cores. Decompression is the whole cost — measured
     56 MB/s on one core, i.e. 13.6 min for 3.86 GB, which was the entire stage.
     """
+    for path in out_paths.values():
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
     wanted = {"%s.wikipedia" % lg: lg for lg in langs}
     prefixes = [w.encode() + b" " for w in wanted]
     url = month_url(month)

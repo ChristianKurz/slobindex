@@ -150,3 +150,17 @@ def test_stdin_mode_parses_the_same_rows(tmp_path, monkeypatch):
 def test_month_url_is_built_in_one_place():
     assert fp.month_url("2026-11").endswith(
         "/monthly/2026/2026-11/pageviews-202611-user.bz2")
+
+
+def test_fetch_many_creates_its_output_directory(tmp_path, monkeypatch):
+    """It wrote into a directory the caller had to create; the CI step forgot once."""
+    import bz2
+    import io
+
+    rows = b"de.wikipedia Berlin 1 desktop 10 A1\n"
+    class Resp(io.BytesIO):
+        pass
+    monkeypatch.setattr(fp.urllib.request, "urlopen", lambda *a, **k: Resp(bz2.compress(rows)))
+    out = tmp_path / "not" / "there" / "views-de.tsv"
+    n = fp.fetch_many(["de"], "2026-11", {"de": str(out)})
+    assert n["de"] == 1 and out.exists()

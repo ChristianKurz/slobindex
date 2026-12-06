@@ -140,11 +140,22 @@ jobs:
           langs="$MINPUT"; [ "$langs" = "both" ] && langs="de,en"
           mkdir -p "$RUNNER_TEMP/views"
           url=$(uv run python -m slobindex.build.fetch_pageviews --month "$month" --print-url)
-          # one pass for every language: the file is shared, so decompressing it once and
-          # filtering both wikis is half the work of one run per language
-          curl -sSL "$url" | pbzip2 -dc -p "$(nproc)" | \
+          echo "url=$url"
+          # Fetch first, then decompress. Streaming curl straight into pbzip2 means a
+          # network hiccup and a decompressor error are indistinguishable in the log, and
+          # `pipefail` turns either into a bare exit code — this stage failed once that way
+          # and the log said nothing useful. A file also lets pbzip2 use its parallel path,
+          # which is what makes decompression cheap (it is the whole cost of the stage).
+          echo "::group::download"
+          curl -sSL --retry 3 --retry-delay 5 --max-time 3600 -o "$RUNNER_TEMP/pv.bz2" "$url"
+          ls -la "$RUNNER_TEMP/pv.bz2"
+          echo "::endgroup::"
+          echo "::group::decompress and filter"
+          pbzip2 -dc -p "$(nproc)" "$RUNNER_TEMP/pv.bz2" | \
             uv run python -m slobindex.build.fetch_pageviews \
               --month "$month" --langs "$langs" --stdin --out-dir "$RUNNER_TEMP/views"
+          echo "::endgroup::"
+          rm -f "$RUNNER_TEMP/pv.bz2"
           ls -la "$RUNNER_TEMP/views"
           mv "$RUNNER_TEMP/views"/*.tsv "$RUNNER_TEMP"/ 2>/dev/null || true
           ls -la "$RUNNER_TEMP"/views-*.tsv
