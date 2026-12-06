@@ -127,9 +127,14 @@ per-feature detail stays in the `## N.` sections below.
 | 5 | Wikidata infoboxes + coordinates | not started |
 | 6 | dated chunk versions | not started |
 
-Numbers this rests on (build #33/#34, de, dump 20261101): **1,135,600 articles**,
-**8.44 GB** on disk, **7,432 bytes/article**, 4.95 GB artifact, 6,257,954 popularity
-titles, 209 unit tests + 7 real-corpus tests.
+Numbers this rests on (build #34, de, dump 20261101 — from the merge job's own output):
+**5,147,202 articles == docs**, **32,104,829 edges**, **1,566 MB of solid-segment zstd**,
+**8.44 GB** on disk (**1,640 bytes/article**), **4.95 GB** artifact, **10,064 MB reclaimed
+by VACUUM**, 6,257,954 popularity titles, 209 unit tests + 7 real-corpus tests.
+
+An earlier note here said 1,135,600 articles because it summed `meta.complete:<vol>` — but
+every shard overwrote that key with its own count, so the sum was one shard's total. Fixed:
+a shard now writes only `shard:<vol>:<i>/<n>`, and the merger requires the whole set.
 
 ## Phases
 
@@ -141,7 +146,10 @@ titles, 209 unit tests + 7 real-corpus tests.
      real-data tests, parts reach the merge intact (shard markers present, no missing
      shard), and a merged corpus probed from build #33 answers `user_version 3`,
      `freelist 0`, 2,060,848 pages.
-   - **Exit:** build #34's merge succeeds and the artifact is ~5 GB.
+   - **Exit met (build #34):** all 12 shards + smoke green, merge green, artifact
+    **4,950.7 MB**. The merged file answers `user_version 3`, `freelist 0` (10,064 MB
+    reclaimed), 2,060,391 pages × 4096 = 8.44 GB, all 12 `shard:` markers present, and
+    `docs == articles == 5,147,202`.
 
 2. Record the real compression ratio on the full build.
    - **Done:** 8.44 GB for 1.14 M articles, 4.95 GB as a compressed artifact — smaller than

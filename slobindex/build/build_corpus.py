@@ -386,15 +386,16 @@ def _build_volume(con, cctx, slob_path, lang, next_id, limit, verbose, scratch,
                       flush=True)
         n = _merge_workers(con, scratch, vol, next_id, verbose)
 
-    con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("complete:" + vol, str(n)))
     if shard:
-        # Recorded so the merger can prove it received every shard. Without this a
-        # missing shard produces a corpus that still satisfies "docs == articles" and
-        # silently lacks a slice of articles.
+        # A shard may only speak for itself. `complete:<vol>` used to be written by every
+        # shard with its own count, so it held whichever shard finished last — summing the
+        # keys undercounted the corpus by 4.5x and looked authoritative. The `shard:` key
+        # is the truth, and the merger requires the whole set of them.
         i, ns = shard
         con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",
                     ("shard:%s:%d/%d" % (vol, i + 1, ns), str(n)))
     else:
+        con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("complete:" + vol, str(n)))
         con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("shard:%s:1/1" % vol, str(n)))
     con.commit()
     if verbose:
