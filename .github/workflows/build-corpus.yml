@@ -136,9 +136,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/views
           # Immutable per (code version, month, language set): a finished month's file never
-          # changes, so a hit is always correct. "v1" is the parser generation — bump it if
-          # row parsing changes, or stale extracts would be silently reused.
-          key: pageviews-v1-${{ env.PAGEVIEWS_MONTH }}-${{ inputs.lang || 'both' }}
+          # changes, so a hit is always correct. "v2" is the extract generation — bump it if
+          # row parsing or the on-disk layout changes, or a stale extract would be reused.
+          # (v1 was cached empty because that step moved the files out of this directory.)
+          key: pageviews-v2-${{ env.PAGEVIEWS_MONTH }}-${{ inputs.lang || 'both' }}
 
       - name: Fetch pageviews
         if: ${{ inputs.popularity != 'false' && steps.pvcache.outputs.cache-hit != 'true' }}
@@ -172,16 +173,16 @@ jobs:
               --month "$month" --langs "$langs" --stdin --out-dir "$RUNNER_TEMP/views"
           echo "::endgroup::"
           rm -f "$RUNNER_TEMP/pv.bz2"
+          # Leave the extracts where they are: this directory is the cache path, and
+          # moving them up one level made the cache save an empty archive (0.0 MB).
           ls -la "$RUNNER_TEMP/views"
-          mv "$RUNNER_TEMP/views"/*.tsv "$RUNNER_TEMP"/ 2>/dev/null || true
-          ls -la "$RUNNER_TEMP"/views-*.tsv
 
       - name: Upload pageviews
         if: ${{ inputs.popularity != 'false' }}
         uses: actions/upload-artifact@v7
         with:
           name: pageviews-${{ inputs.lang || 'both' }}
-          path: ${{ runner.temp }}/views-*.tsv
+          path: ${{ runner.temp }}/views/views-*.tsv
           retention-days: 7
           compression-level: 9
           if-no-files-found: error

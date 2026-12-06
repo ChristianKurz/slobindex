@@ -193,3 +193,20 @@ def test_pbzip2_gets_its_processor_count_attached():
     """`pbzip2 -p 4` fails: 1.1.13 cannot parse a detached argument (it cost a whole run)."""
     run = _step("plan", "Fetch pageviews")
     assert 'pbzip2 -dc -p"$(nproc)"' in run
+
+
+def test_the_pageviews_extract_stays_in_the_cached_directory():
+    """The cache archives one directory; the upload reads from it. They must agree.
+
+    A step once moved the .tsv files up a level after writing them, so the cache saved an
+    empty archive — a 0.0 MB entry that a later run would have "hit" and then found nothing.
+    """
+    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
+    steps = doc["jobs"]["plan"]["steps"]
+    cache = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")][0]
+    upload = [s for s in steps if s.get("name") == "Upload pageviews"][0]
+    cached_dir = cache["with"]["path"].rstrip("/")
+    uploaded = upload["with"]["path"]
+    assert uploaded.startswith(cached_dir + "/"), (uploaded, cached_dir)
+    run = [s for s in steps if s.get("name") == "Fetch pageviews"][0]["run"]
+    assert "mv " not in run, "a step must not move the extracts out of the cached directory"
