@@ -177,6 +177,9 @@ jobs:
               ("#12193 template on its own line in a table",
                ["{| class=\"wikitable\"", "|-", "{{Element|x}}", "|}"],
                "repair() drops the template row"),
+              ("#12194 blank line after a table caption",
+               ["{| class=\"wikitable\"", "|+ cap", "", "| x", "|}"],
+               "repair() drops blank lines inside tables"),
           ]
           fixed = []
           for name, lines, workaround in CASES:

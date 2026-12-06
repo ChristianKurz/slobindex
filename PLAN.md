@@ -196,7 +196,29 @@ big lever: indexing 800 chars instead of 1500 removes 31 % of the file (6 GB on 
    - **Done:** 8.44 GB for 1.14 M articles, 4.95 GB as a compressed artifact — smaller than
      the 9.7 GB of source slobs.
 
-### Phase 2 — pandoc pipeline (a spike, not the corpus path)
+### pandoc: where it stands (2026-12-06)
+
+Not the build path — `.slob` → `markup.py` is, because the rendered HTML already has
+templates expanded and tables resolved. The spike's value is the four upstream bugs and the
+measured ceiling.
+
+| issue | upstream | our workaround |
+|---|---|---|
+| [#12189](https://github.com/jgm/pandoc/issues/12189) comment after a `{|` opener | **fixed** 98fdc4e, not released | `clean()` strips comments — removable after 3.15 |
+| [#12191](https://github.com/jgm/pandoc/issues/12191) `=` in table cell content | **fixed** a31c79d, not released | none needed — the loss disappears with the upgrade |
+| [#12193](https://github.com/jgm/pandoc/issues/12193) template on its own line in a table | **open** | `repair()` drops the row (loses that table's data) |
+| [#12194](https://github.com/jgm/pandoc/issues/12194) blank line after a table caption | **open** | `repair()` drops blank lines inside tables |
+
+Release 3.14 (2026-11-12) predates both fixes. Measured on a real 646-article dewiki slice:
+**2 conversions fail on 3.14, 0 on the 2026-12-06 nightly** (`pandoc-nightly` run #4). The
+nightly job now checks all four issues and would annotate the workaround to remove when one
+of them lands.
+
+Two repairs are *not* pandoc bugs and stay: `!-` written for `|-` silently becomes a cell
+(adding a column), and a malformed table opener (`class= class=`, a bare quoted string)
+makes pandoc abandon the article.
+
+### Reference: Phase 2 (a spike, not the corpus path)
 
 **Status: shelved as the production path** (see the Decision above). The `.slob` →
 `markup.py` path remains the corpus converter; the wikitext-dump work is kept as a
