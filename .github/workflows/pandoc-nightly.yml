@@ -15,6 +15,11 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * 1"          # Mondays 06:00 UTC
+  push:
+    # A new workflow cannot be dispatched until it exists on the default branch, so
+    # exercising it where it is written needs a push trigger. Changing this file is also
+    # exactly when it is worth proving it still runs.
+    paths: [".github/workflows/pandoc-nightly.yml"]
 
 # Least privilege: reads this repo and the public pandoc repo's artifacts.
 permissions:
