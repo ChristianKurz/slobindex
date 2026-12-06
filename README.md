@@ -1,74 +1,86 @@
-# Offline Wikipedia search for local models
+# slobindex
 
-Searches Wikipedia entirely offline and hands the text to local models (NPU llama-server
-via pi) or any other client.
+Offline Wikipedia, searchable, on a phone. One SQLite file per language holds the
+articles as markdown, a full-text index, the link graph and coordinates; a warm worker
+serves queries to a local model (or anything else) with no network at runtime.
 
-Two inputs are supported, and they are not equivalent:
+Built for and measured on Android: a German corpus of 1,135,600 articles is **8.44 GB on
+disk**, compresses to a **4.95 GB** download, and a segment of 1000 articles decompresses
+in ~4 ms.
 
-| input | what it already contains | use |
+## Two inputs, one of them production
+
+| input | what it already contains | role |
 |---|---|---|
-| `.slob` (aard2) | MediaWiki-**rendered** HTML: templates expanded, tables resolved, math as MathML `data-tex` | **production corpus** |
-| `pages-articles.xml.bz2` | raw **wikitext**: templates unexpanded, tables unresolved | spike only (`build/dump_reader.py` + `wikitext.py`) |
+| `.slob` (aard2, from the RWTH mirror) | MediaWiki-**rendered** HTML: templates expanded, tables resolved, math as MathML `data-tex` | **production corpus** |
+| `pages-articles.xml.bz2` | raw **wikitext**: templates unexpanded, tables unresolved | tested spike only |
 
-The slob path is the corpus builder because the hard work (template expansion, table
-rendering, math typesetting) was already done by MediaWiki. Converting raw wikitext makes
-*us* the MediaWiki parser, which is an open-ended job; that path is kept, tested and
-deliberately not wired into the build. See `PLAN.md` for the decision and its evidence.
+The slob path builds the corpus because the hard part — template expansion, table
+rendering, math typesetting — has already been done by MediaWiki. Converting raw wikitext
+makes *us* the MediaWiki parser, which is open-ended: that work exists, is measured and is
+tested (`build/dump_reader.py`, `build/wikitext.py`), but it is deliberately not the build
+path. `PLAN.md` records the evidence for both halves of that decision.
 
 ## Layout
 
 ```
 slobindex/
   core.py             title + BM25 + vector ranking (RRF), article reads
-  segments.py         solid markdown segments: SegmentWriter + the one read path
-  schema.py           the corpus schema and SCHEMA_VERSION (PRAGMA user_version)
+  segments.py         solid markdown segments: writer + the one read path
+  schema.py           corpus schema and SCHEMA_VERSION (PRAGMA user_version)
   hints.py            disambiguation / redirects / see_also / hatnote per hit
-  langs.py            which languages are indexed
-  serve.py            warm worker: one JSON request per line
-  cli.py              slobindex search|get|hints|langs|serve
+  text.py             folding and HTML-to-text, shared by everything
+  serve.py, cli.py    warm JSON worker, command line
   viewer/             read-only HTTP browser over a corpus
-  errors.py           domain exceptions (library code never raises SystemExit)
+  errors.py           domain exceptions; library code never raises SystemExit
+  probe_artifact.py   inspect a CI artifact over HTTP Range, without downloading it
+  fetch_artifacts.py  pull and verify build artifacts onto the device
   build/
-    build_corpus.py   one pass over .slob volumes -> one .db per volume
-    merge_corpus.py   volumes -> one file per language, verified
+    build_corpus.py   one pass over .slob volumes -> one part per shard
+    merge_corpus.py   parts -> one file per language, verified, vacuumed
     markup.py         rendered HTML -> markdown
     links.py          coordinates + wikilink extraction
-    fetch_slobs.py    download volumes from the aarddict mirror
-    fetch_pageviews.py popularity source (chunk ordering)
+    fetch_slobs.py    download volumes from the mirror
+    fetch_pageviews.py  popularity (chunk ordering)
     dump_reader.py    [spike] wikitext dump -> (page_id, title, wikitext)
     wikitext.py       [spike] wikitext -> markdown via pandoc
 ```
 
-## Data: one file per language, nothing stored twice
+## Data: one file per language
 
-`index/<lang>.db` is the whole corpus. Every row of `articles` carries everything the
-runtime needs; the markdown lives once, in solid segments.
+`index/<lang>.db` is the whole corpus. `articles` carries everything the runtime needs;
+the markdown lives once, in solid segments.
 
 | table | contents |
 |---|---|
 | `articles(key, slug, lang, vol, bin, item, seg, off, len, html_bytes, md_bytes, pop)` | one row per article; `seg/off/len` are **byte** offsets into a decompressed segment |
-| `md_seg(seg, data)` | one zstd stream per segment (~1000 articles). This is where the text is |
+| `md_seg(seg, data)` | one zstd stream per ~1000 articles. This is where the text is |
 | `refs(norm, key, vol, bin, item)` | every title and alias, casefolded for lookup |
-| `docs(id, key, norm, vol, bin, item, lat, lon, slug)` | link-graph node per article |
+| `docs(id, key, norm, vol, bin, item, lat, lon, slug)` | one a link-graph node per article |
 | `edges(src, dst)` | wikilinks between docs (25.7 M on dewiki) |
 | `aliases(norm, doc, key)` | redirects and surface forms → doc |
 | `dict(name, lang, data)` | the zstd dictionary, in the same file as the data |
 | `fts(key, vol, bin, item, text)` | **contentless** FTS5: terms only, no stored values |
-| `meta(name, value)` | `lang:`, `complete:`, `format` per volume |
+| `meta(name, value)` | `lang:`, `complete:`, `shard:`, `format` |
 
-**Why solid segments:** per-article zstd cannot see redundancy *between* articles. Packing
-~1000 into one stream recovers it — measured 1.462 GB → 0.457 GB (3.2×) on a real dewiki
+**Why solid segments.** Per-article zstd cannot see redundancy *between* articles. Packing
+~1000 into one stream recovers it: measured 1.462 GB → 0.457 GB (3.2×) on a real dewiki
 shard. Reading one article decompresses its whole segment (~9 MB, ~4.3 ms) and slices the
 byte range; zstd frames are not seekable at an arbitrary offset and no frame index is
-built. `segments.read_article` / `read_by_key` are the single implementation, used by both
-the lookup engine and the viewer.
+built. `segments.read_article` / `read_by_key` are the single implementation, shared by the
+lookup engine and the viewer.
 
-**Why contentless FTS:** a plain-text column was 3.2× the size of the compressed markdown,
-and FTS5 external-content tables would need the text readable. Contentless stores only
-terms; snippets come from the decompressed segment.
+Compressor settings were measured rather than chosen: level 19 gives 4.1–4.3× on real
+markdown, long-distance matching adds nothing at these segment sizes, and level 19 already
+declares an 8 MB window — so the reader's accepted window is bounded at 128 MB instead of
+the 2 GB it used to allow.
 
-`PRAGMA user_version` carries `SCHEMA_VERSION`. A file written by another version is
-refused by the merger and the viewer rather than half-read.
+**Why contentless FTS.** A plain-text column cost 3.2× the compressed markdown. FTS5
+external-content tables need the text readable; contentless stores terms only, and snippets
+come from the decompressed segment.
+
+`PRAGMA user_version` carries `SCHEMA_VERSION`. The merger and the viewer refuse a file
+written by another version rather than half-read it.
 
 ## Usage
 
@@ -77,108 +89,100 @@ slobindex --lang de search "Bauhaus" -n 5
 slobindex --lang de get "Bauhaus" --max-chars 4000
 slobindex --lang de hints "Kalibrierung"
 slobindex langs
-slobindex serve                      # warm worker for a host
+slobindex serve                       # warm worker: JSON per line on stdin/stdout
 slobindex-viewer --db /tmp/corpus-de.db --port 8080
 ```
-
-From python:
 
 ```python
 from slobindex.core import search
 from slobindex.hints import hints
-search("Bauhaus", "de", 5)           # lang is the caller's decision, never guessed
-hints("Kalibrierung", "de")          # {'disambiguation': True, 'see_also': [...]}
+search("Bauhaus", "de", 5)            # lang is the caller's decision, never guessed
+hints("Kalibrierung", "de")           # {'disambiguation': True, 'see_also': [...]}
 ```
 
 `--lang` selects one index. An unknown language is reported as such — never a quiet
-fallback to another language. With no language, every index is searched and the ranker
-decides.
+fallback to another one. With no language, every index is searched and the ranker decides.
 
 ## Build
 
-CI does this; runners have the RAM and disk the build needs.
+CI does the real build. Two matrices, one file per language:
 
-```bash
-# one volume -> one part file
-python3 -m slobindex.build.fetch_slobs --lang de --dump 20261101 --dest /tmp/slobs --volume 01
-python3 -m slobindex.build.build_corpus /tmp/corpus-part-de-vol01.db /tmp/slobs/*.slob --lang de
-
-# all parts -> one file per language, then verified
-python3 -m slobindex.build.merge_corpus --parts /tmp/parts --out /tmp/out
+```
+plan  ──> fetch (one job per volume: 9.7 GB from the mirror, once)
+      ──> volume (one job per shard: builds corpus-part-<lang>-vol<NN>-s<M>.db)
+      ──> merge (concatenate, order by popularity, VACUUM)  ──> corpus-<lang>.db
+      └─> smoke (500 most-viewed articles, tested, uploaded for inspection)
 ```
 
-`.github/workflows/build-corpus.yml` runs that as a matrix (language × volume × shard),
-then `merge-corpus.yml` concatenates. On the device:
+Each shard used to re-download its whole volume (44.5 GB per build); fetching once and
+passing the volume as an artifact cut that to 9.7 GB and took the mirror out of the hot
+path. The merge VACUUMs, because dropping the staged FTS text otherwise leaves the dead
+pages in the file — 10 of 17.35 GB on the first dewiki build.
+
+A tiny real corpus, for testing without any CI:
 
 ```bash
-export GITHUB_TOKEN=...              # token with actions:read
-slobindex fetch-artifacts --list
-slobindex fetch-artifacts --latest  # downloads, reassembles, verifies sha256
+slobindex-build-corpus --db /tmp/smoke/de.db --lang de --jobs 1 --limit 500 \
+    --popularity views-de.tsv /sdcard/wikipedia/dewiki20261101-vol-03.slob
+```
+
+`--jobs 1` matters: `--limit` is per worker, and only a single worker keeps the selection
+deterministically the first N refs (the most-viewed ones, with `--popularity`).
+
+The CI stages above are also plain commands, which is how they are tested in milliseconds:
+
+```bash
+slobindex-build-corpus --db /tmp/parts/corpus-part-de-vol03-s1.db --lang de \
+    --jobs 4 --shard 1/2 /tmp/slobs/*.slob
+slobindex-merge-corpus --parts /tmp/parts --out /tmp/out     # verifies, orders, VACUUMs
 ```
 
 ## Verifying a build without downloading it
 
-The merged dewiki corpus is ~35 GB and one part is ~1 GB, which is far more than a sanity
-check needs. Two cheaper options, both measured:
-
-**1. Probe a CI artifact over HTTP Range** (~17 MB, 20 requests, ~20 s). The artifact is a
-ZIP with the `.db` stored uncompressed, so the probe reads the ZIP directory, then writes
-a *sparse* file holding only a prefix of the database and lets SQLite answer what a prefix
-can:
+A merged corpus is several GB. `slobindex-probe-artifact` reads a CI artifact by HTTP
+Range and feeds SQLite a *sparse* file holding only a prefix, so `PRAGMA user_version`,
+the page geometry, the table list, `meta`, the dictionary and real article keys all answer
+from a few MB:
 
 ```bash
 export GITHUB_TOKEN=...
-slobindex-probe-artifact --run <run-id> --list          # artifact names and sizes
-slobindex-probe-artifact --run <run-id> --prefix-mb 16  # smallest artifact by default
+slobindex-probe-artifact --run <run-id> --list
+slobindex-probe-artifact --run <run-id> --prefix-mb 16
 ```
 
-It reports `user_version`, page geometry, the table list, `meta` counts, the dictionary
-and real article keys. Queries that must scan the whole file (`count(*)`, reading a
-segment) are reported as unavailable rather than guessed.
+Queries that must scan the whole file are reported as unavailable rather than guessed.
 
-**2. Build a tiny real corpus locally** — the slobs are already on the device, so this
-needs no download at all:
+## Testing
 
 ```bash
-slobindex-build-corpus --db /tmp/smoke/de.db --lang de --limit 400 --jobs 1 \
-    /sdcard/wikipedia/dewiki20261101-vol-03.slob
-```
-
-500 real articles compressed into a few MB in well under a minute (plus one-off
-dictionary training), and
-every path works against it: solid segments, `core.search`, the viewer, `user_version`.
-This is the right way to test behaviour; the artifact probe is for checking a *CI
-artefact*'s shape.
-
-## Client
-
-The pi extension (outside this repo: `~/.pi/agent/extensions/wikipedia-offline/`)
-exposes `wiki_search`, `wiki_read`, `wiki_map` and a web fallback (`web_search`,
-`web_read`). It calls the engine's `serve` worker, so a query costs no interpreter start.
-
-Where the two halves meet:
-
-- **Engine decides facts:** which languages exist, which hits rank where, whether a page
-  is a disambiguation stub, which surface forms redirect to a title.
-- **Model decides language:** it passes `lang`; the engine never guesses.
-- **Client carries behaviour:** `promptGuidelines` tell the model that a hit list is a
-  shortlist to judge, to re-query when scores are flat, and to cite rather than paste.
-
-Every title in tool output is printed as a finished `[Title](https://…)` link, so no tool
-output has to be reassembled into something clickable.
-
-## Development
-
-```bash
-uv sync --extra all
-pytest                     # fast suite, no network and no multi-GB index
-pytest -m slow             # the four tests that need a real .slob
+pytest                     # 209 fast tests: no network, no multi-GB index
+pytest -m realcorpus       # needs $SLOBINDEX_SMOKE_DB (CI builds one per run)
+pytest -m slow             # the few tests that open a real 1.3 GB .slob
 ruff check .
 ```
 
-`tests/conftest.py` points every path at throwaway fixtures, so no test touches the real
-5 GB index. New behaviour gets a test at the leaf (a pure function or a fixture corpus),
-not a 40-minute CI run.
+`tests/conftest.py` points every path at throwaway fixtures. New behaviour gets a test at
+the leaf — a pure function or a fixture corpus — not a 40-minute CI run. The build tests pin
+`jobs=1` on purpose: since Python 3.14 the Linux default start method is `forkserver`, which
+does not inherit monkeypatched module state, and a test that relies on the default hangs CI
+instead of failing.
+
+`pandoc-nightly` runs the converter against the newest pandoc nightly every Monday: it
+reports where four upstream MediaWiki-reader bugs stand, and converts a real 646-article
+dump slice to catch regressions before they reach a release.
+
+## Known upstream issues
+
+Four MediaWiki-reader bugs in pandoc cost whole articles. Two are fixed on `main` and not
+yet released; two are open. `clean()`/`repair()` work around all four, and the slice
+measures the result: **2 articles lost on pandoc 3.14, 0 on the 2026-12-06 nightly.**
+
+| issue | symptom |
+|---|---|
+| [#12189](https://github.com/jgm/pandoc/issues/12189) | comment after a `{\|` opener aborts the document — fixed upstream, unreleased |
+| [#12191](https://github.com/jgm/pandoc/issues/12191) | `=` inside a table cell parsed as an attribute — fixed upstream, unreleased |
+| [#12193](https://github.com/jgm/pandoc/issues/12193) | a template on its own line inside a table aborts the document |
+| [#12194](https://github.com/jgm/pandoc/issues/12194) | a blank line after a table caption aborts the document |
 
 ## Licence
 

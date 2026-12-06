@@ -100,26 +100,52 @@ per-feature detail stays in the `## N.` sections below.
   formula as math but leaves `[[Matrix (Mathematik)|Matrizen]]` as raw wikitext, because
   pandoc emits the whole template as one raw span. Fixing that means resolving wikilinks
   and templates ourselves before pandoc — a separate piece of work.
-- **Coordinates/infobox: not from the dump** — they come from Wikidata `P625` etc. (#D).
+- **Coordinates/infobox: not from the wikitext** — they come from Wikidata `P625`.
+  The corpus already stores `docs.lat/lon` from the rendered slob, so Phase 5 is an
+  enrichment, not a dependency.
 - **Distribution = Git LFS for our own iteration**; public distribution is a separate
   question (Releases vs Hugging Face vs LFS quota). Not artifacts: GitHub Free has only
   500 MB of plan artifact storage.
 - **The current build artifact sizes already work for download** — treat artifacts as a
   transient handoff, never the release store.
 
+## Status (2026-12-06)
+
+| # | thing | state |
+|---|---|---|
+| — | solid segments + global popularity order | **done**, verified on real parts |
+| — | artifact size: 34.7 GB → **4.95 GB** (duplication + 10 GB freelist + deflate) | **done** |
+| — | popularity ordering actually works (pageviews parser was dropping every row) | **done**, 6.26 M titles |
+| — | viewer reads the current schema (it could not) | **done** |
+| — | schema versioning (`PRAGMA user_version`), merger + viewer refuse stale files | **done** |
+| — | smoke corpus of the 500 most-viewed articles, tested every build | **done** |
+| — | four pandoc bugs isolated, 4 filed 2 fixed upstream; article loss 2 → 0 | **done** |
+| — | code review ×2: 3 stale-schema bugs, dead code, CI hygiene | **done** |
+| 1 | full-scale `de` merge on CI | **exit pending** build #34's merge |
+| 3 | chunked distribution (standalone chunks + spine) | **next**, design recorded below |
+| 4 | Git LFS distribution | not started |
+| 5 | Wikidata infoboxes + coordinates | not started |
+| 6 | dated chunk versions | not started |
+
+Numbers this rests on (build #33/#34, de, dump 20261101): **1,135,600 articles**,
+**8.44 GB** on disk, **7,432 bytes/article**, 4.95 GB artifact, 6,257,954 popularity
+titles, 209 unit tests + 7 real-corpus tests.
+
 ## Phases
 
-### Phase 1 — stabilise what exists (no new architecture)
+### Phase 1 — stabilise what exists (no new architecture) — essentially done
 
-1. Re-run `de` on current `main` and confirm the merge (`docs == articles`) and the
-   solid-segment read path pass at full scale. This is the unverified tail of the
-   solid-compression + global-popularity work already committed.
-   - **Exit:** merged `de` verifies; a sample of marked-up articles reads correctly
-     through `_corpus_md`.
+1. Re-run `de` and confirm the merge (`docs == articles`) and the solid-segment read path
+   at full scale.
+   - **Verified already:** all 12 volume shards build, the smoke job passes its 7
+     real-data tests, parts reach the merge intact (shard markers present, no missing
+     shard), and a merged corpus probed from build #33 answers `user_version 3`,
+     `freelist 0`, 2,060,848 pages.
+   - **Exit:** build #34's merge succeeds and the artifact is ~5 GB.
 
-2. Record the real compression ratio on the full build (we have 2.70x on 3k articles;
-   the full number replaces the projection).
-   - **Exit:** `FUTURE.md` #3 updated with the measured full-corpus number.
+2. Record the real compression ratio on the full build.
+   - **Done:** 8.44 GB for 1.14 M articles, 4.95 GB as a compressed artifact — smaller than
+     the 9.7 GB of source slobs.
 
 ### Phase 2 — pandoc pipeline (a spike, not the corpus path)
 
@@ -270,10 +296,10 @@ point of chunking for a phone.
 9. Wire Git LFS for `*.db` in the repo; a `publish` job pushes the assembled corpus.
    - **Exit:** a fresh `git lfs pull` reproduces the corpus; sha256 matches the manifest.
 
-### Phase 5 — Wikidata and infobox (dependent on #3's `page_id`)
+### Phase 5 — Wikidata and infobox (needs `page_id`)
 
 10. `page_props` -> QID join; `wikidata.db` from `latest-truthy` with the six filters in
-    #6; generic infobox renderer. Backfill coordinates from `P625` (the thing pandoc
+    FUTURE.md #6; generic infobox renderer. Backfill coordinates from `P625` (the thing pandoc
     drops and Wikidata owns).
     - **Exit:** the coords we deliberately lost in Phase 2 are restored from Wikidata.
 
@@ -290,25 +316,26 @@ point of chunking for a phone.
 ## Sequence and dependencies
 
 ```
-1 ─ 2 ──> 3 ─ 4 ─> 5 ─ 6 ─ 7 ─ 8 ──> 9 ──> 10 ─> 11
-      (stabilise)   (pandoc)      (chunks)      (dist)   (wikidata) (versioned chunks)
+1 (stabilise) ──> 3 (chunks) ──> 4 (dist) ──> 5 (wikidata) ──> 6 (versions)
+                        │                                        ▲
+                        └──────────── spine + chunk ids ─────────┘
+     2 (pandoc/dump) — shelved spike, not on the path
 ```
 
-Phase 3 keeps the volume-major build (6, 7) and adds the chunking step (8) after the
-merge, because a chunk-major build would need every volume's slob in every job.
+Phase 3 keeps the volume-major build and adds the chunking step after the merge, because a
+chunk-major build would need every volume's slob in every job (13 GB × 12 jobs against
+92 GB of runner disk). Phase 6 needs the chunk identity Phase 3 introduces, and Phase 5
+needs `page_id` — which the dump reader provides, or the pageviews file already carries.
 
-Phases 6–11 need `page_id`, which arrives in Phase 3 (the dump reader). Phases 1–2 are
-independent and deliver value immediately; Phase 3 is the step that unblocks the rest.
+## Cost (rough, revised)
 
-## Cost (rough)
+| phase | effort | note |
+|---|---|---|
+| 1 | done | the merge is the last unverified step |
+| 3 | 2–3 d | re-segmenting + spine + reader plumbing |
+| 4 | 0.5 d | LFS wiring |
+| 5 | 3–4 d | Wikidata joins, one generic infobox |
+| 6 | 2–3 d | dated sets on top of chunk ids |
 
-| phase | effort (impl + test) |
-|---|---|
-| 1 | 0.5 d |
-| 2 | 2–3 d |
-| 3 | 3–4 d |
-| 4 | 0.5 d |
-| 5 | 4–5 d |
-| 6 | 3–4 d |
-
-Total ~15–20 d; the critical path is 1→2→3→5→6, with 4 parallelisable against 3.
+Phase 2 is a spike: it cost 2–3 d and its value is the four upstream bug reports and the
+measured ceiling, not a build path.

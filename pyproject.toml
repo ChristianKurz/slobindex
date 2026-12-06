@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "slobindex"
 version = "0.2.0"
-description = "Offline Wikipedia from aard2 .slob blobs: search index, link graph, markdown corpus, viewer"
+description = "Offline Wikipedia as one compressed SQLite corpus per language: builder, search, link graph, viewer"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
