@@ -13,6 +13,10 @@ name: pandoc-nightly
 
 on:
   workflow_dispatch:
+    inputs:
+      run:
+        description: "pandoc Nightly run number (empty = newest successful)"
+        required: false
   schedule:
     - cron: "0 6 * * 1"          # Mondays 06:00 UTC
   push:
@@ -51,6 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEST: ${{ runner.temp }}/pandoc
+          WANT: ${{ inputs.run }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -68,7 +73,11 @@ jobs:
           wf = next(w for w in wfs if w["name"] == "Nightly")
           runs = api("/repos/jgm/pandoc/actions/workflows/%d/runs"
                      "?per_page=20&status=success" % wf["id"])["workflow_runs"]
-          run = runs[0]
+          want = (os.environ.get("WANT") or "").strip()
+          if want:
+              run = next(r for r in runs if str(r["run_number"]) == want)
+          else:
+              run = runs[0]
           print("nightly run #%s from %s (%s)" % (run["run_number"], run["head_sha"][:8],
                                                  run["created_at"][:19]))
           arts = api("/repos/jgm/pandoc/actions/runs/%d/artifacts?per_page=50" % run["id"])["artifacts"]

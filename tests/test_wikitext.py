@@ -418,3 +418,36 @@ def test_blank_lines_outside_tables_are_preserved():
     assert err is None
     assert "para one" in md and "para two" in md
     assert md.count("\n\n") >= 1
+
+
+# ---------------------------------------------- workarounds retire when pandoc is fixed
+# #12193 (template on its own line in a table) and #12194 (blank line after a caption) are
+# fixed on pandoc main and ship in the next release. The template workaround DROPS the row,
+# and with it the periodic-table and ASCII-chart data a fixed pandoc renders — so it must
+# only run against a pandoc that needs it.
+
+def test_the_upstream_probe_describes_the_installed_pandoc():
+    caps = wikitext.pandoc_capabilities()
+    assert set(caps) == {"template_row", "caption_blank"}
+    for name, ok in caps.items():
+        src = wikitext._PROBES[name]
+        _md, err = wikitext._pandoc(src, 20)
+        assert ok == (err is None), (name, err)
+
+
+def test_a_fixed_pandoc_keeps_the_template_row(monkeypatch):
+    """With the upstream fix present, the row must survive instead of being dropped."""
+    monkeypatch.setattr(wikitext, "_CAPS", {"template_row": True, "caption_blank": True})
+    src = '{| class="wikitable"\n|-\n{{Element|x}}\n|-\n| a || b\n|}'
+    repaired = wikitext.repair(src)
+    assert "{{Element|x}}" in repaired, repaired
+    assert "|}" in repaired
+
+
+def test_an_unfixed_pandoc_drops_the_template_row(monkeypatch):
+    """Today's release cannot parse it, so the row goes and the article survives."""
+    monkeypatch.setattr(wikitext, "_CAPS", {"template_row": False, "caption_blank": False})
+    src = '{| class="wikitable"\n|-\n{{Element|x}}\n|-\n| a || b\n|}'
+    repaired = wikitext.repair(src)
+    assert "{{Element|x}}" not in repaired, repaired
+    assert "a || b" in repaired

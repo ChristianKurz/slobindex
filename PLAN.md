@@ -65,6 +65,16 @@ per-feature detail stays in the `## N.` sections below.
   support). Affects only the shelved wikitext spike, not the `.slob` production path.
   The 3 remaining slice failures (Afroasiatische Sprachen, Body-Mass-Index, Cent) all
   hit this.
+- **All four filed pandoc bugs are FIXED upstream (2026-12-06), none released.**
+  #12193 and #12194 were closed at 19:08 by `212b530` ("handle template at start of table
+  row"); #12189 by `98fdc4e` and #12191 by `a31c79d` earlier the same day. No build
+  contains all four yet: the newest nightly (#2629) was cut at 07:54 from `c885f100`,
+  before `212b530`, so it has two of four. The first build with all four is the next
+  nightly (~07:54 UTC the following day); `pandoc-nightly` can now pin a run number.
+  Our two lossy workarounds are therefore **probing what the installed pandoc can do**
+  (`pandoc_capabilities()`), so a fixed pandoc automatically keeps the template rows that
+  #12193 makes renderable — the periodic-table and ASCII-chart data we currently drop.
+
 - **Both filed pandoc bugs are FIXED upstream (2026-12-06), not yet released.**
   #12189 → commit `98fdc4e` (`table` now skips `htmlComment` after the opener);
   #12191 → commit `a31c79d` (`try` around `parseAttrs` in `cellsep`, so `=` in cell content

@@ -169,6 +169,34 @@ def _repair_table_openers(wikitext):
     return "\n".join(fix(ln) for ln in wikitext.split("\n"))
 
 
+# Two repairs exist only to work around upstream bugs that are fixed on pandoc main and
+# will ship in the next release: a template on its own line inside a table (#12193) and a
+# blank line after a table caption (#12194). Both make the reader abandon the article.
+#
+# The template one is *lossy* — it drops the row, and with it the periodic-table and
+# ASCII-chart data a fixed pandoc would render. So instead of stripping unconditionally,
+# probe what the installed pandoc can do and only work around what it cannot. Same
+# self-healing rule as `passthrough_math="on_loss"`: the day a fixed pandoc is installed,
+# the better output appears with no code change.
+_PROBES = {
+    # (name, source that only a capable pandoc parses)
+    "template_row": "{| class=\"wikitable\"\n|-\n{{Element|x}}\n|}\n",
+    "caption_blank": "{|\n|+ cap\n\n| x\n|}\n",
+}
+_CAPS = None
+
+
+def pandoc_capabilities(timeout=20):
+    """{probe: does the installed pandoc handle it?} — measured once per process."""
+    global _CAPS
+    if _CAPS is None:
+        _CAPS = {}
+        for name, src in _PROBES.items():
+            _md, err = _pandoc(src, timeout)
+            _CAPS[name] = err is None
+    return _CAPS
+
+
 def repair(wikitext):
     """Close malformed constructs that make pandoc abandon the whole article.
 
@@ -178,8 +206,11 @@ def repair(wikitext):
     (0 -> 184 of 195). Braces are left alone: the 54 orphan `}}` inside `<math>` in the
     same article are LaTeX the formula source itself got wrong, and pandoc renders them.
     """
-    wikitext = _drop_bare_table_templates(wikitext)
-    wikitext = _collapse_blank_lines_in_tables(wikitext)
+    caps = pandoc_capabilities()
+    if not caps.get("template_row"):
+        wikitext = _drop_bare_table_templates(wikitext)
+    if not caps.get("caption_blank"):
+        wikitext = _collapse_blank_lines_in_tables(wikitext)
     wikitext = _repair_row_separators(wikitext)
     wikitext = _collapse_empty_rows(wikitext)
     wikitext = _repair_table_openers(wikitext)
