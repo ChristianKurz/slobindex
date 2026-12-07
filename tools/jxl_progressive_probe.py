@@ -189,13 +189,13 @@ def main():
                 disp = os.path.join(work, "i%d-w%d-jpeg%d-330.png" % (n, width, budget))
                 Image.open(jpy).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
                     disp, "PNG")
-                jc = table.setdefault((width, "jpeg"), {"n": 0, "total": 0, "scores": {},
-                                                        "jpeg_q": {}})
-                jc["n"] += 1
+                jc = table.setdefault((width, "jpeg"), {"images": set(), "total": 0,
+                                                        "scores": {}, "jpeg_q": {}})
+                jc["images"].add(n)
                 jc["total"] += size
-                jc["scores"].setdefault(budget, []).append(
-                    jxl_prefix.score_value(ref_png, disp))
-                jc["jpeg_q"].setdefault(budget, []).append(q)
+                jc["scores"].setdefault(budget, {})[str(n)] = \
+                    jxl_prefix.score_value(ref_png, disp)
+                jc["jpeg_q"].setdefault(budget, {})[str(n)] = q
                 if a.emit_dir:
                     Image.open(disp).save(os.path.join(
                         a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png" % (n, width, budget, q)),
@@ -206,9 +206,9 @@ def main():
                 if not encode(png, jxl_file, a.distance, flags):
                     continue
                 data = open(jxl_file, "rb").read()
-                cell = table.setdefault((width, name), {"n": 0, "total": 0, "scores": {},
-                                                        "jpeg_q": {}})
-                cell["n"] += 1
+                cell = table.setdefault((width, name), {"images": set(), "total": 0,
+                                                        "scores": {}, "jpeg_q": {}})
+                cell["images"].add(n)
                 cell["total"] += len(data)
                 for budget in budgets:
                     if budget > len(data):
@@ -221,8 +221,8 @@ def main():
                     jxl_prefix.to_png(raw, size_img, out)
                     Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
                         small, "PNG")
-                    cell["scores"].setdefault(budget, []).append(
-                        jxl_prefix.score_value(ref_png, small))
+                    cell["scores"].setdefault(budget, {})[str(n)] = \
+                        jxl_prefix.score_value(ref_png, small)
                     if a.emit_dir:
                         Image.open(small).save(os.path.join(
                             a.emit_dir, "img%02d-w%d-%s-%05dB.png"
@@ -231,19 +231,26 @@ def main():
         print("  %d/%d images" % (n, len(urls)), flush=True)
 
     print("\nmetric: %s" % jxl_prefix.metric_name())
-    print("=== matched bytes: JPEG (bisected quality) vs JXL prefix, same budget ===")
+    print("=== matched bytes: JPEG (quality bisected to the budget) vs JXL prefix ===")
+    print("  paired: only images where both decoded, so a JXL that happened to decode the")
+    print("  easiest picture cannot look better than it is\n")
     for width in sorted({w for (w, _n) in table}):
+        jcell = table.get((width, "jpeg"))
+        if not jcell:
+            continue
         for budget in budgets:
-            j = table.get((width, "jpeg"), {}).get("scores", {}).get(budget, [])
-            qs = table.get((width, "jpeg"), {}).get("jpeg_q", {}).get(budget, [])
-            line = "  %4dpx %6d B  JPEG q%-2s %6.1f  (%d/%d)" % (
-                width, budget, ("%.0f" % (sum(qs) / len(qs))) if qs else "-",
-                sum(j) / len(j) if j else float("nan"), len(j) or 0,
-                table.get((width, "jpeg"), {}).get("n", 0))
+            j = jcell["scores"].get(budget, {})
+            q = jcell["jpeg_q"].get(budget, {})
+            if not j:
+                continue
+            line = "  %4dpx %6d B  JPEG q%-3s %6.1f" % (
+                width, budget, "%.0f" % (sum(q.values()) / len(q)), _mean(j))
             for name, _flags in variants:
-                js = table.get((width, name), {}).get("scores", {}).get(budget, [])
-                if js:
-                    line += "   | %-7s %6.1f (%d)" % (name, sum(js) / len(js), len(js))
+                x = table.get((width, name), {}).get("scores", {}).get(budget, {})
+                paired = [j[k] - x[k] for k in x if k in j]
+                if paired:
+                    line += "  | %-6s %6.1f (n=%d, JPEG-JXL %+.0f)" % (
+                        name, _mean(x), len(x), sum(paired) / len(paired))
             print(line)
 
     if a.emit_dir:
@@ -300,12 +307,10 @@ def _contact_sheets(emit_dir, table, budgets, count, widths):
                 continue
             columns = [("orig", None, "original")]
             for b in usable:
-                (jcell["jpeg_q"].get(b) or [None])[0]
+                jq = _mean(jcell["jpeg_q"].get(b))
                 jscore = _mean(jcell["scores"].get(b))
                 columns.append(("jpeg", b, "JPEG ~%dK%s%s"
-                                % (b // 1024,
-                                   " q%.0f" % (sum(jcell["jpeg_q"][b]) / len(jcell["jpeg_q"][b]))
-                                   if jcell["jpeg_q"].get(b) else "",
+                                % (b // 1024, " q%.0f" % jq if jq is not None else "",
                                    " · %.0f" % jscore if jscore is not None else "")))
                 xscore = _mean(cell["scores"].get(b))
                 columns.append(("jxl", b, "JXL %dK%s"
@@ -331,7 +336,8 @@ def _contact_sheets(emit_dir, table, budgets, count, widths):
 
 
 def _mean(values):
-    values = values or []
+    """Mean of a {image: score} map (or a list, for older callers)."""
+    values = list(values.values()) if isinstance(values, dict) else (values or [])
     return sum(values) / len(values) if values else None
 
 
@@ -342,22 +348,26 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
              "(quality chosen per image), so the comparison is like-for-like; the JXL column is "
              "a prefix of a progressive file cut at the same budget. Mean %s, higher is better "
              "(~90 reads as visually indistinguishable)." % jxl_prefix.metric_name(), ""]
-    lines += ["| width | budget | JPEG q | JPEG score | " + " | ".join(n for n, _ in variants) + " |",
-              "|" + "---|" * (4 + len(variants))]
+    lines += ["| width | budget | JPEG q | JPEG | " + " | ".join(n for n, _ in variants)
+              + " | paired Δ |", "|" + "---|" * (5 + len(variants))]
     for width in widths:
         jcell = table.get((width, "jpeg"))
         if not jcell:
             continue
         for b in budgets:
-            qs = jcell["jpeg_q"].get(b) or []
-            jscore = _mean(jcell["scores"].get(b))
-            cells = []
+            j = jcell["scores"].get(b, {})
+            if not j:
+                continue
+            q = _mean(jcell["jpeg_q"].get(b))
+            cells, deltas = [], []
             for name, _flags in variants:
-                xs = _mean(table.get((width, name), {}).get("scores", {}).get(b))
-                cells.append("%.0f" % xs if xs is not None else "no decode")
-            lines.append("| %d px | %d B | %s | %s | %s |" % (
-                width, b, ("%.0f" % (sum(qs) / len(qs))) if qs else "-",
-                ("%.0f" % jscore) if jscore is not None else "-", " | ".join(cells)))
+                x = table.get((width, name), {}).get("scores", {}).get(b, {})
+                cells.append("%.0f (n=%d)" % (_mean(x), len(x)) if x else "no decode")
+                deltas += [j[k] - x[k] for k in x if k in j]
+            lines.append("| %d px | %d B | %s | %.0f | %s | %s |" % (
+                width, b, ("%.0f" % q) if q is not None else "-", _mean(j),
+                " | ".join(cells),
+                ("%+.0f (n=%d)" % (sum(deltas) / len(deltas), len(deltas))) if deltas else "-"))
 
     if image_base:
         lines += ["", "### What it looks like", "",
