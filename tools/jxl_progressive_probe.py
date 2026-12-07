@@ -419,8 +419,12 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
                 continue
             jpg = cell.get("full_jpeg_score", {})
             paired = [full[k] - jpg[k] for k in full if k in jpg]
-            lines.append("| %d px | `%s` | %.0f KB | %.0f | %.0f | %s | %d |" % (
-                width, name, _mean(cell.get("full_kb", {})), _mean(full), _mean(jpg),
+            def num(v):
+                return "%.0f" % v if v is not None else "-"
+
+            lines.append("| %d px | `%s` | %s KB | %s | %s | %s | %d |" % (
+                width, name, num(_mean(cell.get("full_kb", {}))), num(_mean(full)),
+                num(_mean(jpg)),
                 ("%+.0f" % (sum(paired) / len(paired))) if paired else "-", len(paired)))
 
     if image_base:
