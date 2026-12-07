@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 import zipfile
 
+import pytest
+
 from slobindex import probe_artifact as pa
 
 
@@ -131,3 +133,27 @@ def test_the_two_sizes_are_reported_separately(tmp_path, capsys, monkeypatch):
         info = zf.getinfo("corpus-de.db")
         method = "stored" if info.compress_type == _z.ZIP_STORED else "deflated"
     assert method == "deflated"
+
+
+def test_the_data_budget_comes_from_the_environment(monkeypatch):
+    """Whether the connection is metered is the machine's business, not this tool's.
+
+    The budget is a plain number so the code carries no platform knowledge: a phone sets
+    SLOBINDEX_BUDGET_MB per connection, a CI runner does not care. Downloading an 845 MB part
+    to answer a question range requests could answer with 25 MB is what this guards against.
+    """
+    import slobindex.probe_artifact as pa
+
+    monkeypatch.delenv("SLOBINDEX_BUDGET_MB", raising=False)
+    assert pa.data_budget_mb() == 100
+    monkeypatch.setenv("SLOBINDEX_BUDGET_MB", "7")
+    assert pa.data_budget_mb() == 7
+    monkeypatch.setenv("SLOBINDEX_BUDGET_MB", "not a number")
+    assert pa.data_budget_mb() == 100
+
+    monkeypatch.setenv("SLOBINDEX_BUDGET_MB", "100")
+    monkeypatch.setattr(pa, "artifacts", lambda *a, **k: [("x", 5, "http://e")])
+    monkeypatch.setattr(pa, "_token", lambda: "t")
+    with pytest.raises(SystemExit) as e:
+        pa.main(["--run", "1", "--prefix-mb", "500"])
+    assert "MB budget" in str(e.value)

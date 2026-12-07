@@ -227,7 +227,7 @@ def ref_chunks(slob_path, chunk_size=CHUNK_SIZE, popularity=None):
 
 
 def build(db_path, slob_paths, lang, jobs=0, limit=None, verbose=True,
-          chunk_size=CHUNK_SIZE, shard=None, popularity=None):
+          chunk_size=CHUNK_SIZE, shard=None, popularity=None, dict_file=None):
     """One pass over every volume: articles, refs, fts and the link graph."""
     con = sqlite3.connect(db_path)
     con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;" + SCHEMA)
@@ -237,23 +237,23 @@ def build(db_path, slob_paths, lang, jobs=0, limit=None, verbose=True,
 
     t0 = time.time()
 
-    # ---- dictionary: trained once per language, from the first volume ----
+    # ---- dictionary ----
+    # A part must carry the dictionary its own segments were compressed with, and every part
+    # of a language should carry the *same* one: a per-job dictionary means the merge has to
+    # decompress and recompress the whole corpus into one of them, which measured 2.3x worse
+    # (0.456 vs 0.200). `dict_file` is how the build shares one dictionary across jobs.
     dic = _load_dict(con, lang)
+    if dic is None and dict_file:
+        with open(dict_file, "rb") as f:
+            raw = f.read()
+        dic = zstd.ZstdCompressionDict(raw)
+        con.execute("INSERT OR REPLACE INTO dict VALUES(?,?,?)",
+                    ("wiki:%s" % lang, lang, raw))
+        con.commit()
+        if verbose:
+            print("dictionary: %d bytes from %s" % (len(raw), dict_file), flush=True)
     if dic is None:
-        samples = []
-        first = slobread.Slob(slob_paths[0])
-        for _key, b, i, frag in first.iter_refs():
-            if frag:
-                continue
-            try:
-                md = bm.html_to_markdown(first.get(b, i)[1])
-            except Exception:
-                continue
-            if md:
-                samples.append(md.encode())
-            if len(samples) >= bm.DICT_TRAIN_SAMPLE:
-                break
-        first.close()
+        samples = sample_markdown(slob_paths[0])
         dic = bm.train_dict(samples)
         if dic is not None:
             con.execute("INSERT OR REPLACE INTO dict VALUES(?,?,?)",
@@ -284,6 +284,32 @@ def build(db_path, slob_paths, lang, jobs=0, limit=None, verbose=True,
         print("unified %s: %d articles, %d docs, %d edges, %.1f MB html -> %.1f MB zstd"
               % (lang, n, nd, ne, hb / 1e6, zb / 1e6), flush=True)
     return {"articles": n, "docs": nd, "edges": ne, "zst_bytes": zb}
+
+
+def sample_markdown(slob_path, count=None):
+    """A few hundred article bodies from one slob, for training a dictionary.
+
+    Shared by the build and by the job that trains the one dictionary a language uses, so
+    both see the same kind of text.
+    """
+    count = count or bm.DICT_TRAIN_SAMPLE
+    samples = []
+    first = slobread.Slob(slob_path)
+    try:
+        for _key, b, i, frag in first.iter_refs():
+            if frag:
+                continue
+            try:
+                md = bm.html_to_markdown(first.get(b, i)[1])
+            except Exception:
+                continue
+            if md:
+                samples.append(md.encode())
+            if len(samples) >= count:
+                break
+    finally:
+        first.close()
+    return samples
 
 
 def _load_dict(con, lang):

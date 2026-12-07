@@ -91,8 +91,17 @@ def sha256(path, buf=1 << 20):
     return h.hexdigest()
 
 
-def fetch_one(tok, art, dest_root):
+def fetch_one(tok, art, dest_root, max_mb=None, allow_large=False):
+    from .probe_artifact import data_budget_mb
+
+    max_mb = max_mb or data_budget_mb()
     name = art["name"]
+    # The phone is on metered data (AGENTS.md): a merged corpus is 16 GB and a part 1-2 GB,
+    # so refuse by default rather than discover it after the bytes are gone.
+    if not allow_large and art["size_in_bytes"] > max_mb * 1024 * 1024:
+        print("  %s is %s, over the %d MB budget (SLOBINDEX_BUDGET_MB) — skipped, see "
+              "--allow-large" % (name, human(art["size_in_bytes"]), max_mb), flush=True)
+        return None, False
     outdir = os.path.join(dest_root, name)
     os.makedirs(outdir, exist_ok=True)
     final = os.path.join(outdir, "links.db")
@@ -123,6 +132,7 @@ def fetch_one(tok, art, dest_root):
             blob = r.read()
     z = zipfile.ZipFile(io.BytesIO(blob))
     z.extractall(outdir)
+    print("    %s in" % human(len(blob)), flush=True)
 
     man = os.path.join(outdir, "MANIFEST.txt")
     want = None
@@ -168,7 +178,11 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--watch", action="store_true", help="wait for the newest run to finish")
     ap.add_argument("--dest", default=os.path.expanduser("~/artifacts"))
+    ap.add_argument("--max-mb", type=int, default=None,
+                    help="refuse artifacts larger than this (default: the connection's budget)")
     ap.add_argument("--poll", type=int, default=120)
+    ap.add_argument("--allow-large", action="store_true",
+                    help="download an artifact bigger than the 100 MB data budget")
     a = ap.parse_args()
     tok = token(a.token)
     WF = a.workflow
@@ -211,7 +225,7 @@ def main():
             print("  %s EXPIRED" % art["name"])
             ok_all = False
             continue
-        _p, ok = fetch_one(tok, art, a.dest)
+        _p, ok = fetch_one(tok, art, a.dest, a.max_mb, a.allow_large)
         ok_all = ok_all and ok
     print("dest: %s" % a.dest)
     return 0 if ok_all else 1

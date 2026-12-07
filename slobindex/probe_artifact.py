@@ -184,6 +184,20 @@ def sparse_copy(archive, name, dest, prefix_bytes):
     return written, info.file_size
 
 
+
+def data_budget_mb() -> int:
+    """How many megabytes one transfer may pull, from SLOBINDEX_BUDGET_MB (default 100).
+
+    Deliberately dumb: whether the connection is metered is a property of the machine, not of
+    this tool, so the caller states the budget. On a phone that number is set per connection;
+    a CI runner leaves it alone.
+    """
+    try:
+        return int(os.environ.get("SLOBINDEX_BUDGET_MB", "100"))
+    except ValueError:
+        return 100
+
+
 CHECKS = (
     ("user_version", "PRAGMA user_version"),
     ("page_size", "PRAGMA page_size"),
@@ -219,6 +233,8 @@ def main(argv=None):
     ap.add_argument("--run", type=int, required=True)
     ap.add_argument("--name", default=None, help="artifact name (default: the smallest)")
     ap.add_argument("--prefix-mb", type=int, default=16)
+    ap.add_argument("--allow-large", action="store_true",
+                    help="skip the data-budget guard entirely")
     ap.add_argument("--list", action="store_true", help="only list artifacts and sizes")
     ap.add_argument("--keep", action="store_true", help="keep the sparse file")
     a = ap.parse_args(argv)
@@ -232,6 +248,12 @@ def main(argv=None):
             print("%-40s %9.1f MB" % (name, size / 1e6))
         return 0
 
+    # The phone's data is metered. Range requests keep this cheap, but a large --prefix-mb
+    # downloads that many megabytes of the artifact, so the default is guarded.
+    limit = data_budget_mb()
+    if a.prefix_mb > limit and not a.allow_large:
+        sys.exit("--prefix-mb %d exceeds the %d MB budget (SLOBINDEX_BUDGET_MB); use "
+                 "--allow-large if that is really wanted" % (a.prefix_mb, limit))
     name = a.name or min(arts, key=lambda x: x[1])[0]
     match = [x for x in arts if x[0] == name]
     if not match:
