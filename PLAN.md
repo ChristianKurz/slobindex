@@ -227,6 +227,37 @@ So the only way to keep the parts' compression is to keep the parts' dictionarie
 
 Recommendation: the first, because it fixes the artifact from the parts that already exist.
 
+### What the images cost to ship (measured for complete files)
+
+Shipping a *complete* progressive JXL changes the economics: the reader can stop at a prefix for
+a fast preview and take the rest only when it matters, so the store's cost is the finished file
+and the preview is free. Sizes below are measured complete files (8 real images, SSIMULACRA2
+against a 330 px reference where ~90 reads as visually indistinguishable):
+
+| rendition | per image | score | 986k images (94 % of read demand) |
+|---|---|---|---|
+| 330 px, d4 | 8 KB | 75 | 7.9 GB |
+| **960 px, d12** | **11.5 KB** | **83** | **11.3 GB** |
+| 960 px, d10 | 13.4 KB | 85 | 13.2 GB |
+| 960 px, d8 | 16.0 KB | 86 | 15.8 GB |
+| 1920 px, d12 | 30.8 KB | 88 | 30.4 GB |
+
+The cheapest option that is still *good on a phone* is **960 px at d12**: 11.5 KB per image, and
+a 960 px file still fills a 330 CSS px slot at 3x. 330 px is smaller but visibly soft on a modern
+screen, and 1920 triples the storage for 5 points.
+
+Storage is therefore a coverage decision, not a quality one:
+
+| images shipped | at 11.5 KB | pageviews covered |
+|---|---|---|
+| 300k | 3.5 GB | most of it |
+| 500k | 5.8 GB | more |
+| 986k | 11.3 GB | 94 % |
+
+A total of **6 GB** buys ~500k images at 960 px / d12 — comparable to the text corpus, and the
+reader still only downloads the prefix it needs. Note the keys are wiki-agnostic, so de, en and
+es share one store: the second language costs nothing extra for images already selected.
+
 ### Resolution beats quality-per-pixel (measured)
 
 Scored with **SSIMULACRA2** (the metric the JPEG XL authors use: 0-100, ~90 reads as visually
