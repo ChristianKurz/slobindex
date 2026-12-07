@@ -40,14 +40,26 @@ class PixelFormat(ctypes.Structure):
 
 
 def load_library(path=None):
-    for name in (path, "libjxl.so", "libjxl.so.0.13", "libjxl.so.0"):
-        if name is None:
+    """Load libjxl by whatever name this distribution gave it.
+
+    Termux ships an unversioned libjxl.so; Debian package the soname (libjxl.so.0.11) and only
+    the -dev package adds the symlink the linker uses, which is why a container without it
+    reported "libjxl not found" while cjxl worked fine.
+    """
+    import ctypes.util
+    import glob
+
+    candidates = [path, ctypes.util.find_library("jxl"), "libjxl.so"]
+    for pattern in ("/usr/lib/*/libjxl.so.*", "/usr/lib/libjxl.so.*", "/usr/local/lib/libjxl.so*"):
+        candidates += sorted(glob.glob(pattern))
+    for name in candidates:
+        if not name:
             continue
         try:
             return ctypes.CDLL(name)
         except OSError:
             continue
-    raise SystemExit("libjxl not found: pkg install libjxl, or apt install libjxl0.7")
+    raise SystemExit("libjxl not found: pkg install libjxl, or apt install libjxl-dev")
 
 
 def bind(lib):
