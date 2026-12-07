@@ -289,21 +289,26 @@ def test_the_image_measurement_lives_in_a_lintable_file():
     ast.parse(tool.read_text())     # parses, and ruff covers the rest
 
 
-def test_a_workflow_that_runs_a_builder_installs_the_build_extra():
-    """`uv run` builds a bare venv: no zstandard, no lxml, no markdownify.
+def test_every_job_that_runs_a_builder_installs_the_build_extra():
+    """Per job, not per file: build #44's merge job had no sync step while its siblings did.
 
-    Merge run #3 downloaded 15.5 GB of parts, merged for 40 minutes, and then died in
-    `_build_fts` on `ModuleNotFoundError: No module named 'zstandard'` — because merge-corpus.yml
-    never synced the extras that build-corpus.yml syncs. The dependency has to be installed *and*
-    the failure has to happen before any work: merge_corpus imports `segments` at module scope.
+    `uv run` builds a bare venv, so a job without `--extra build` has no zstandard and dies at
+    the first segment it tries to decompress — which, for the merge, is 40 minutes in. Checking
+    the file as a whole passed, because other jobs in it sync.
     """
     for path in WORKFLOWS:
-        text = (ROOT / ".github/workflows" / os.path.basename(path)).read_text()
-        if "uv run python -m slobindex.build" not in text:
-            continue
-        assert "uv sync" in text, "%s runs a builder but never syncs deps" % path
-        assert "--extra build" in text or "--extra all" in text, (
-            "%s runs a builder without the build extra" % path)
+        doc = yaml.safe_load((ROOT / ".github/workflows" / os.path.basename(path)).read_text())
+        for name, job in (doc.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            runs = "\n".join(str(s.get("run", "")) for s in steps)
+            if "python -m slobindex.build" not in runs:
+                continue
+            all_runs = "\n".join(str(s.get("run", "")) for s in steps)
+            # the point is that zstandard is installed, not how: most jobs use `uv sync
+            # --extra build`, while the container-based image job installs it into its own venv
+            assert ("--extra build" in all_runs or "--extra all" in all_runs
+                    or ("pip install" in all_runs and "zstandard" in all_runs)), (
+                "%s: job %r runs a builder without zstandard" % (os.path.basename(path), name))
 
 
 def test_the_merge_fails_fast_when_zstandard_is_missing():

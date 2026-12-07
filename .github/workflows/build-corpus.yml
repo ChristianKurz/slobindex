@@ -564,6 +564,12 @@ jobs:
           enable-cache: true
           version: "0.13.12"   # no GitHub API lookup
 
+      # The merger needs zstandard (it decompresses md_seg to rebuild segments and the FTS).
+      # Without this the job dies ~40 minutes in with ModuleNotFoundError, which happened on
+      # build #44's merge: every other job in this file syncs, this one did not.
+      - name: Install the build extras
+        run: uv sync --locked --extra build
+
       - name: Download the volume corpora
         uses: actions/download-artifact@v8
         with:
