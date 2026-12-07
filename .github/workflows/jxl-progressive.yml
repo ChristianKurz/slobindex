@@ -20,6 +20,12 @@ on:
       distances:
         description: "cjxl -d targets, comma separated (higher = smaller file, earlier preview)"
         default: "2,4,6"
+      dc:
+        description: "--progressive_dc values (0 = off)"
+        default: "0"
+      group_order:
+        description: "cjxl -g group order values (-1 = default, 1 = centre first)"
+        default: "-1"
       widths:
         description: "source widths to try"
         default: "330,500,960"
@@ -80,6 +86,8 @@ jobs:
             --limit "${{ inputs.limit }}" \
             --distances "${{ inputs.distances }}" \
             --widths "${{ inputs.widths }}" \
+            --dc "${{ inputs.dc }}" \
+            --group-order "${{ inputs.group_order }}" \
             --out jxl-progressive.json \
             --emit-dir jxl-visual \
             --summary-md summary.md \

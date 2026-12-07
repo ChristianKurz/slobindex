@@ -126,6 +126,12 @@ def main():
     ap.add_argument("--limit", type=int, default=6)
     ap.add_argument("--distances", default="4",
                     help="cjxl -d targets to compare, comma separated (higher = smaller)")
+    ap.add_argument("--dc", default="0",
+                    help="--progressive_dc values to try, comma separated (0 = off). Separate "
+                         "DC frames put a very coarse image early in the stream.")
+    ap.add_argument("--group-order", default="-1",
+                    help="cjxl group order values to try (-1 = leave default). Order 1 stores "
+                         "the centre 256x256 groups first.")
     ap.add_argument("--out", default="jxl-progressive.json")
     ap.add_argument("--cache", default="jxl-sample")
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
@@ -146,11 +152,27 @@ def main():
     if "--progressive" not in help_text:
         raise SystemExit("this cjxl has no --progressive: a prefix cannot decode at all")
     distances = [d.strip() for d in a.distances.split(",") if d.strip()]
-    variants = [(variant_name(d), ("-p",), float(d)) for d in distances]
+    dc_values = [x.strip() for x in a.dc.split(",") if x.strip()]
+    group_orders = [x.strip() for x in a.group_order.split(",") if x.strip()]
+    variants = []
+    for d in distances:
+        for dc in dc_values:
+            for go in group_orders:
+                flags = ["-p"]
+                name = variant_name(d)
+                if dc and dc != "0":
+                    flags += ["--progressive_dc", dc]
+                    name += "+dc%s" % dc
+                if go and go != "-1":
+                    flags += ["-g", go]
+                    name += "+g%s" % go
+                variants.append((name, tuple(flags), float(d)))
+    print("progressive flags offered: %s"
+          % ", ".join(f for f in ("--progressive", "--progressive_dc", "-g") if f in help_text))
     print("cjxl flags offered: %s"
           % ", ".join(f for f in ("--progressive", "--progressive_ac", "--progressive_dc",
                                   "--responsive") if f in help_text))
-    print("distances tried: %s (all with --progressive)\n" % ", ".join(distances))
+    print("variants tried: %s\n" % ", ".join(v[0] for v in variants))
     if a.emit_dir:
         os.makedirs(a.emit_dir, exist_ok=True)
 
@@ -192,7 +214,8 @@ def main():
                 # would claim like-for-like while comparing 20 KB with 2 KB.
                 jpy = os.path.join(work, "i%d-w%d-jpeg%d.jpg" % (n, width, budget))
                 q, size = match_jpeg(ref_png, budget, jpy)
-                disp = os.path.join(work, "i%d-w%d-jpeg%d-330.png" % (n, width, budget))
+                # encoded from the 330px reference, so it already *is* what a reader sees
+                disp = jpy
                 jc = table.setdefault((width, "jpeg"), {"images": set(), "total": 0,
                                                         "scores": {}, "jpeg_q": {}})
                 jc["images"].add(n)
@@ -202,9 +225,10 @@ def main():
                 jc["jpeg_q"].setdefault(str(budget), {})[str(n)] = q
                 jc.setdefault("jpeg_kb", {}).setdefault(str(budget), {})[str(n)] = size / 1024
                 if a.emit_dir:
-                    Image.open(disp).save(os.path.join(
-                        a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png" % (n, width, budget, q)),
-                        "PNG")
+                    with Image.open(disp) as _im:
+                        _im.save(os.path.join(
+                            a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png"
+                            % (n, width, budget, q)), "PNG")
 
             for name, flags, dist in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
@@ -232,9 +256,7 @@ def main():
                         # JXL file versus a complete JPEG bisected to the same size
                         fj = os.path.join(work, "i%d-w%d-%s-full-q.jpg" % (n, width, name))
                         fq, fsize = match_jpeg(ref_png, len(data), fj)
-                        fdisp = fj + "-330.png"
-                        Image.open(fj).convert("RGB").resize(ref330.size,
-                                                            Image.LANCZOS).save(fdisp, "PNG")
+                        fdisp = fj
                         cell.setdefault("full_jpeg_q", {})[str(n)] = fq
                         cell.setdefault("full_jpeg_kb", {})[str(n)] = fsize / 1024
                         cell.setdefault("full_jpeg_score", {})[str(n)] = \
