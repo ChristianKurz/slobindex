@@ -55,7 +55,7 @@ jobs:
             | head -12 || echo "(none)"
           echo "--- does this djxl know partial files? ---"
           djxl --help 2>&1 | grep -i -E "partial" | head -3 || echo "(none)"
-          ls -la /usr/lib/*/libjxl.so* 2>/dev/null | head -3
+          ls -la /usr/lib/*/libjxl.so* 2>/dev/null | sed -n '1,3p'
 
       - uses: actions/checkout@v7
 
@@ -87,8 +87,7 @@ jobs:
             --cache-bust "${{ github.run_id }}"
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           echo
-          echo "pictures:"; ls -la jxl-visual | head -12
-          echo "total: $(du -sh jxl-visual | cut -f1)"
+          echo "pictures: $(ls jxl-visual/*.png | wc -l) files, $(du -sh jxl-visual | cut -f1)"
 
       - uses: actions/upload-artifact@v7
         if: always()

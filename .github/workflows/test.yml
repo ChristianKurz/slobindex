@@ -52,7 +52,7 @@ jobs:
           # would let a broken converter reach a build unnoticed.
           sudo apt-get update -qq
           sudo apt-get install -y -qq pandoc
-          pandoc --version | head -1
+          pandoc --version | sed -n 1p
 
       - name: Lint
         run: uv run ruff check .

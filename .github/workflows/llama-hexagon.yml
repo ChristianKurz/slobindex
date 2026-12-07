@@ -53,7 +53,7 @@ jobs:
               cmake --preset arm64-android-snapdragon-release -B build-snapdragon
               cmake --build build-snapdragon -j"$(nproc)"
               cmake --install build-snapdragon --prefix pkg-android/llama.cpp
-              echo "--- libs:"; ls pkg-android/llama.cpp/lib | head -40
+              echo "--- libs:"; ls pkg-android/llama.cpp/lib | sed -n '1,40p'
               echo "--- htp skels:"; ls pkg-android/llama.cpp/lib | grep -Ei "htp|hexagon" || true'
 
       - name: Package

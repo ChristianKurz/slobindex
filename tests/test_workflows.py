@@ -304,3 +304,23 @@ def test_the_merge_fails_fast_when_zstandard_is_missing():
     tree = ast.parse((ROOT / "slobindex/build/merge_corpus.py").read_text())
     top = {n.names[0].name.split(".")[0] for n in tree.body if isinstance(n, ast.ImportFrom)}
     assert "segments" in top, "merge_corpus imports segments lazily again"
+
+
+def test_no_unguarded_head_in_a_pipefail_step():
+    """`set -euo pipefail` plus `... | head` is a SIGPIPE waiting to happen.
+
+    The probe step ended with `ls -la jxl-visual | head -12`, which exits 141 (128+SIGPIPE) as
+    soon as ls writes more than head reads — and pipefail turns that into a failed job *after*
+    everything worked. jxl-progressive run #7 died exactly there, with the artifact and the
+    summary already produced.
+    """
+    for path in WORKFLOWS:
+        text = (ROOT / ".github/workflows" / os.path.basename(path)).read_text()
+        assert "pipefail" in text
+        for n, line in enumerate(text.splitlines(), 1):
+            body = line.strip()
+            if body.startswith("#") or "|" not in body or "head -" not in body:
+                continue
+            assert "|| true" in body or "|| echo" in body, (
+                "%s:%d pipes into head under pipefail (use sed -n, which reads to EOF): %s"
+                % (path, n, body))

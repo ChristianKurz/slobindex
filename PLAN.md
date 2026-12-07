@@ -194,36 +194,38 @@ So: **~19 % of articles get their lead image — and that is 94 % of what people
 read.** Without the recompression step the same 8 GB covers 4.4 %, which is the argument for
 doing it.
 
-### Merge #6 succeeded, and cost 5 GB of compression (measured)
+### The merge costs 2.2x the size, and the dictionary is why (measured, twice)
 
-First merge that produced a correct corpus: **5,147,202 articles == docs, 32,104,829 edges**
-(identical to the last good build), all three fixes in place. The duplicate count is an
-independent check: 38,095 rows dropped across parts, which is exactly the volume overlap
-measured earlier (38,095 of 5,185,297).
-
-It is also **5 GB larger than it should be**, and the parts say so:
+The merge produces a correct corpus — **5,147,202 articles == docs, 32,104,829 edges**, all 12
+parts, 38,095 duplicate rows dropped (matching the measured volume overlap exactly) — but it is
+far bigger than the parts it came from:
 
 | | raw markdown | md_seg | ratio |
 |---|---|---|---|
-| one part (621,712 articles) | 3.86 GB | 772 MB | **0.200** |
-| merged (5,147,202 articles) | ~31.6 GB | 14.4 GB | **0.456** |
+| one part (621,712 articles, 3,109 segments) | 3.86 GB | 772 MB | **0.200** |
+| merged, vol01's dictionary (run #6) | ~31 GB | 14.4 GB | 0.456 |
+| merged, no dictionary at all (run #7) | ~31 GB | 14.1 GB | 0.450 |
 
-Cause: `build_corpus` trains a zstd dictionary per *job*, from that job's first slob, so the
-three volume jobs produced three dictionaries. Merge recompresses every part into one of them
-(the first part's), and vol01's dictionary fits vol02/vol03 text poorly — 2.3x worse, ~5 GB.
+Two corrections of my own, both from measuring on the wrong text:
 
-Two ways out, in order of preference:
+1. First I blamed the *mismatched* dictionary alone. Recompressing without any dictionary barely
+   helped (14.4 → 14.1 GB), so that was not the whole story.
+2. My segment-size sweep said a dictionary earns nothing above ~1 MB per segment. That sweep
+   sliced one 49 MB file of **98 KB articles**; the real corpus averages **6.2 KB per article**,
+   and short documents are exactly where a trained dictionary pays. On this corpus it is worth
+   **2.2x** (0.200 with each volume's dictionary, 0.45 without).
 
-1. **One dictionary per language, trained in the build.** Then merge copies blobs verbatim:
-   no recompression (the merge got slower by exactly this step), no loss, better ratio.
-   Needs `--dict FILE` in `build_corpus` plus a job that trains it once — which needs one
-   volume downloaded before the volume jobs start.
-2. **A `dict` column on `md_seg`** (schema v5): each part keeps its own dictionary, the text
-   file carries all of them (330 KB total), and the reader picks per segment. More invasive,
-   but it removes recompression entirely and would also make the merge faster.
+So the only way to keep the parts' compression is to keep the parts' dictionaries. Two options:
 
-Either is worth doing before the next full build; the current 20.8 GB artifact is correct but
-fat. Recorded here rather than fixed in a hurry at the end of a long session.
+- **Per-segment dictionary (schema v5).** `md_seg(seg, dict, data)`, the text file carries each
+  part's dictionary (110 KB each), and the reader picks per segment. Merge then copies blobs
+  verbatim — no decompression, no recompression, ~6.3 GB instead of 14.1 GB, and faster merges.
+  Costs a schema change, but nothing shipped yet.
+- **One dictionary per language, trained in the build** (`build_corpus --dict FILE`, already
+  implemented). Then all parts share it and merge copies verbatim too — but it needs a rebuild
+  (~4 h of CI) to produce parts that use it.
+
+Recommendation: the first, because it fixes the artifact from the parts that already exist.
 
 ### Resolution beats quality-per-pixel (measured)
 

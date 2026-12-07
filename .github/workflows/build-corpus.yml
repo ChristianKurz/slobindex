@@ -134,7 +134,7 @@ jobs:
           # core, 13.6 min for the file), and the row filtering is 1.2 M rows/s.
           sudo apt-get update -qq
           sudo apt-get install -y -qq pbzip2
-          pbzip2 --version 2>&1 | head -1
+          pbzip2 --version 2>&1 | sed -n 1p
 
       - name: Cache the pageviews extract
         id: pvcache
