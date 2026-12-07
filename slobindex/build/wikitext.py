@@ -203,6 +203,21 @@ def pandoc_capabilities(timeout=20):
     return _CAPS
 
 
+# `{|class= "wikitable"` — a space between the attribute name and its quoted value. Pandoc's
+# MediaWiki reader rejects the whole table (and with it the article) at that character, even on
+# nightly 2026-12-07; the Olympia "Teilnehmer" tables are full of it. Scoped to table syntax, so
+# prose and code samples are untouched.
+_ATTR_SPACE = re.compile(r'(\b[\w-]+)= +"([^"]*)"')
+_TABLE_LINE = re.compile(r'^\s*(\{\||\|\+|-{2,}|\||!)')
+
+
+def _tighten_table_attributes(wikitext):
+    out = []
+    for line in wikitext.split("\n"):
+        out.append(_ATTR_SPACE.sub(r'\1="\2"', line) if _TABLE_LINE.match(line) else line)
+    return "\n".join(out)
+
+
 def repair(wikitext):
     """Close malformed constructs that make pandoc abandon the whole article.
 
@@ -217,6 +232,7 @@ def repair(wikitext):
         wikitext = _drop_bare_table_templates(wikitext)
     if not caps.get("caption_blank"):
         wikitext = _collapse_blank_lines_in_tables(wikitext)
+    wikitext = _tighten_table_attributes(wikitext)
     wikitext = _repair_row_separators(wikitext)
     wikitext = _collapse_empty_rows(wikitext)
     wikitext = _repair_table_openers(wikitext)

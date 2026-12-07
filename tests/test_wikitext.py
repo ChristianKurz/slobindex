@@ -467,3 +467,22 @@ def test_the_capability_probe_uses_the_shape_that_actually_fails():
     md, err = wikitext.convert(probe)
     # whatever the local pandoc can do, the converter must not lose the article
     assert err is None, md
+
+
+def test_a_space_between_an_attribute_and_its_value_is_repaired():
+    """`{|class= "wikitable"` kills the whole article, on pandoc 3.14 and on nightly 2026-12-07.
+
+    Found by converting 500 random articles: 2 failed, both Olympia "Teilnehmer" tables, both at
+    that character. The table syntax is common enough in the dump to be worth repairing rather
+    than waiting for upstream, and the repair is scoped to table lines so prose is untouched.
+    """
+    src = ('{|class= "wikitable" style="width:60em"\n|-\n! a !! b\n|-\n| 1 || 2\n|}\n')
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    # the class is table decoration and does not reach markdown; the *content* must
+    assert "a" in md and "1" in md and "---" in md
+
+    # something that merely looks like it, outside table syntax, must not be rewritten
+    prose = "The formula is x= \"y\" in this example.\n"
+    out = wikitext._tighten_table_attributes(prose)
+    assert out == prose
