@@ -107,5 +107,6 @@ def test_the_order_is_total_and_reproducible(tmp_path):
     assert [r[4] for r in first] == [r[4] for r in second], "same corpus, same order"
     assert len(first) == 2
     assert first[0][0] == first[1][0], "the scores really are tied"
-    # the tie is broken by key, so Alpha comes before Zebra regardless of input order
-    assert first[0][4].endswith("Alpha.jpg") and first[1][4].endswith("Zebra.jpg")
+    # the tie is broken by key, so the keys come out ascending regardless of input order
+    keys = [r[4] for r in first]
+    assert keys == sorted(keys), keys
