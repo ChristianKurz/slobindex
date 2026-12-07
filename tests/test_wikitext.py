@@ -486,3 +486,22 @@ def test_a_space_between_an_attribute_and_its_value_is_repaired():
     prose = "The formula is x= \"y\" in this example.\n"
     out = wikitext._tighten_table_attributes(prose)
     assert out == prose
+
+
+def test_a_row_separator_with_a_bare_quoted_value_is_repaired():
+    """`|- "font-size:95%" class="x"` — MediaWiki renders it, pandoc aborts the article.
+
+    Found in the random sample (1 in 200 articles): the attribute has no name, which MediaWiki
+    tolerates and pandoc rejects *only* on row separators and `{|` openers — the same shape
+    inside a cell parses fine. Repaired narrowly, and cell text that merely begins with a quote
+    must survive untouched.
+    """
+    src = '{|\n|- "font-size:95%" class="x"\n| a || b\n|}\n'
+    md, err = wikitext.convert(src)
+    assert err is None, md
+    assert "a" in md and "b" in md
+
+    quoted_text = '{|\n|-\n| "Zitat" ist hier Text\n|}\n'
+    md2, err2 = wikitext.convert(quoted_text)
+    assert err2 is None
+    assert "Zitat" in md2

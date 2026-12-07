@@ -211,6 +211,23 @@ _ATTR_SPACE = re.compile(r'(\b[\w-]+)= +"([^"]*)"')
 _TABLE_LINE = re.compile(r'^\s*(\{\||\|\+|-{2,}|\||!)')
 
 
+# `|- "font-size:95%" class="x"` — a bare quoted value where an attribute name belongs. MediaWiki
+# accepts it (the article renders), pandoc aborts the whole article at the quote, and only on row
+# separators and `{|` openers: the same shape inside a cell is accepted. One in 200 random
+# articles has it, so it is worth repairing rather than waiting for upstream.
+_BARE_QUOTED = re.compile(r'^(\s*(?:\{\||\|-+)\s*)"')
+
+
+def _name_bare_quoted_attributes(wikitext):
+    out = []
+    for line in wikitext.split("\n"):
+        if _BARE_QUOTED.match(line):
+            line = _BARE_QUOTED.sub(r'\1style="', line.rstrip())
+            # the substituted closing quote came with the text, so nothing else to add
+        out.append(line)
+    return "\n".join(out)
+
+
 def _tighten_table_attributes(wikitext):
     out = []
     for line in wikitext.split("\n"):
@@ -232,6 +249,7 @@ def repair(wikitext):
         wikitext = _drop_bare_table_templates(wikitext)
     if not caps.get("caption_blank"):
         wikitext = _collapse_blank_lines_in_tables(wikitext)
+    wikitext = _name_bare_quoted_attributes(wikitext)
     wikitext = _tighten_table_attributes(wikitext)
     wikitext = _repair_row_separators(wikitext)
     wikitext = _collapse_empty_rows(wikitext)
