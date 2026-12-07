@@ -1,0 +1,81 @@
+# Can a prefix of a progressive JPEG XL render, and what does it look like at 8 KB?
+#
+# The earlier jxl-truncation runs could not answer this: Ubuntu's libjxl-tools is 0.7, whose
+# cjxl has no progressive option at all ("cjxl --help -v -v" does not contain the word), so
+# every sample it produced was non-progressive — and a non-progressive varDCT file has no early
+# DC to flush, which is why libjxl answered JXL_DEC_ERROR for every prefix.
+#
+# Debian trixie ships libjxl 0.11.2, which can encode progressively and whose djxl has
+# --allow_partial_files. The run happens inside that container, and it decodes prefixes with
+# tools/jxl_prefix.py — the same ctypes path the phone uses, not the CLI — so the numbers
+# describe what our own viewer could actually do on device.
+name: jxl-progressive
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "how many images"
+        default: "6"
+      distance:
+        description: "cjxl -d"
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jxl-progressive
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: debian:trixie-slim
+    steps:
+      - name: Install the tools of a libjxl that can do this
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            git ca-certificates python3 python3-pip python3-venv libjxl-tools
+          cjxl --version
+          djxl --version
+          echo "--- does this cjxl know progressive? ---"
+          cjxl --help -v -v 2>&1 | grep -i -E "progressive" | head -5 || echo "(none)"
+          echo "--- does this djxl know partial files? ---"
+          djxl --help 2>&1 | grep -i -E "partial" | head -3 || echo "(none)"
+
+      - uses: actions/checkout@v7
+
+      - name: Python deps
+        run: |
+          set -euo pipefail
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install --quiet --upgrade pip
+          /opt/venv/bin/pip install --quiet pillow numpy ssimulacra2
+          /opt/venv/bin/python -c "import ssimulacra2, PIL; print('ok')"
+
+      - name: Cache the sample images
+        uses: actions/cache@v6
+        with:
+          path: jxl-sample
+          key: jxl-sample-v2-${{ hashFiles('tests/data/jxl-sample.json') }}
+
+      - name: Probe prefixes
+        run: |
+          set -euo pipefail
+          /opt/venv/bin/python tools/jxl_progressive_probe.py \
+            --limit "${{ inputs.limit }}" \
+            --distance "${{ inputs.distance }}" \
+            --out jxl-progressive.json
+          ls -la jxl-progressive.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jxl-progressive-result
+          path: jxl-progressive.json
+          retention-days: 14
+          if-no-files-found: ignore

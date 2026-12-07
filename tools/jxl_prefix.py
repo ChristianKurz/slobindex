@@ -82,22 +82,25 @@ def decode_prefix(lib, data, detail="passes"):
         size = ctypes.c_size_t()
         w = h = 0
         buf = None
-        pending, note = data, "nothing decoded"
+        feed, note = data, "nothing decoded"      # keep `feed` alive: libjxl points into it
+        snapshot = None                           # last progressive step that did flush
         # JxlBasicInfo is version-dependent, but xsize/ysize sit at fixed offsets 4 and 8:
         # have_container (JXL_BOOL, int32), then xsize, ysize.
         info = ctypes.create_string_buffer(2048)
         flushed_at = 0
+        # Do NOT CloseInput: that declares the stream complete, and libjxl then treats the
+        # missing rest as a truncated file and errors. Leaving input open makes "out of
+        # bytes" a NEED_MORE_INPUT we can flush, which is how djxl's partial mode behaves.
+        lib.JxlDecoderSetInput(dec, feed, len(feed))
         while True:
-            if pending:
-                lib.JxlDecoderSetInput(dec, pending, len(pending))
-                lib.JxlDecoderCloseInput(dec)   # this is all the bytes we will ever give it
-                pending = b""
             status = lib.JxlDecoderProcessInput(dec)
             if status == BASIC_INFO:
                 if lib.JxlDecoderGetBasicInfo(dec, info) == SUCCESS:
                     w = int.from_bytes(info[4:8], "little")
                     h = int.from_bytes(info[8:12], "little")
                 continue
+            if status in (COLOR_ENCODING, FRAME):
+                continue                        # informational: the frame is starting
             if status == NEED_IMAGE_OUT_BUFFER:
                 if lib.JxlDecoderImageOutBufferSize(dec, ctypes.byref(fmt),
                                                     ctypes.byref(size)) != SUCCESS:
@@ -108,18 +111,25 @@ def decode_prefix(lib, data, detail="passes"):
                     return None, (w, h), "set buffer failed"
                 continue
             if status in (FRAME_PROGRESSION, FULL_IMAGE):
+                # a progression point: keep what flushes now, as a fallback if the stream
+                # then ends mid-pass
                 if buf is not None and lib.JxlDecoderFlushImage(dec) == SUCCESS:
+                    snapshot = bytes(buf.raw)
                     note = ("full image" if status == FULL_IMAGE
                             else "progressive step at %d bytes" % len(data))
                     flushed_at = len(data)
                 continue
             if status == NEED_MORE_INPUT:
                 # out of bytes: flush what the decoder has
-                if buf is not None and lib.JxlDecoderFlushImage(dec) == SUCCESS:
-                    note = "flushed at %d bytes (input exhausted)" % len(data)
-                    flushed_at = len(data)
-                    return buf.raw, (w, h), note
-                return None, (w, h), "no image yet at %d bytes" % len(data)
+                if buf is None:
+                    return None, (w, h), "no output buffer yet at %d bytes" % len(data)
+                flushed = lib.JxlDecoderFlushImage(dec)
+                if flushed == SUCCESS:
+                    return buf.raw, (w, h), "flushed at %d bytes" % len(data)
+                if snapshot is not None:
+                    return snapshot, (w, h), note + " (no final flush)"
+                return None, (w, h), "flush refused (status %d) with %d bytes" % (
+                    flushed, len(data))
             if status == SUCCESS:
                 if buf is not None:
                     return buf.raw, (w, h), "complete (%d of %d bytes)" % (flushed_at, len(data))
