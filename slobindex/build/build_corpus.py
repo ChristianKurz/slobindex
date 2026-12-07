@@ -504,8 +504,24 @@ def main():
                     help="take every N-th chunk, 1-based (split one volume across jobs)")
     ap.add_argument("--popularity", default=None, metavar="FILE",
                     help="pageviews file (title<TAB>views); most-viewed articles land in early chunks")
+    ap.add_argument("--dict", dest="dict_file", default=None, metavar="FILE",
+                    help="zstd dictionary to compress this part with, so every job of a "
+                         "language shares one (see --train-dict)")
+    ap.add_argument("--train-dict", dest="train_dict", default=None, metavar="OUT",
+                    help="train a dictionary from these slobs into OUT and exit; the merge can "
+                         "then copy segments verbatim instead of recompressing them")
     ap.add_argument("slob", nargs="+")
     a = ap.parse_args()
+    if a.train_dict:
+        samples = sample_markdown(a.slob[0])
+        dic = bm.train_dict(samples)
+        if dic is None:
+            ap.error("could not train a dictionary from %s (too little text?)" % a.slob[0])
+        with open(a.train_dict, "wb") as f:
+            f.write(dic.as_bytes())
+        print("dictionary: %d bytes from %d samples -> %s"
+              % (len(dic.as_bytes()), len(samples), a.train_dict), flush=True)
+        return
     os.makedirs(os.path.dirname(os.path.abspath(a.db)) or ".", exist_ok=True)
     shard = None
     if a.shard:
@@ -515,7 +531,7 @@ def main():
         shard = (i - 1, n)
     popularity = load_popularity(a.popularity) if a.popularity else None
     build(a.db, a.slob, a.lang, a.jobs, a.limit, chunk_size=a.chunk_size, shard=shard,
-          popularity=popularity)
+          popularity=popularity, dict_file=a.dict_file)
 
 
 if __name__ == "__main__":

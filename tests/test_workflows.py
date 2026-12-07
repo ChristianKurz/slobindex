@@ -324,3 +324,22 @@ def test_no_unguarded_head_in_a_pipefail_step():
             assert "|| true" in body or "|| echo" in body, (
                 "%s:%d pipes into head under pipefail (use sed -n, which reads to EOF): %s"
                 % (path, n, body))
+
+
+def test_every_builder_invocation_shares_one_dictionary():
+    """A per-job dictionary forces the merge to recompress the whole corpus.
+
+    Measured at 2.2x: parts compress at 0.200 with their volume's dictionary, and merge #7
+    produced 14.1 GB where ~6.3 GB was achievable. So the build trains one dictionary per
+    language (from one volume) and every job of that language passes --dict; the merge then
+    copies segments verbatim.
+    """
+    text = (ROOT / ".github/workflows/build-corpus.yml").read_text()
+    assert "name: dictionary" in text, "no dict job"
+    assert "--train-dict" in text
+    # the dict job must run before the jobs that consume it
+    assert "needs: [plan, fetch, dict]" in text
+    # both places that build a part pass it
+    assert text.count('--dict $DICT') >= 2, text.count("--dict $DICT")
+    # and each passes it only when the artifact is there, with a warning otherwise
+    assert text.count("::warning::no dictionary artifact") == 1

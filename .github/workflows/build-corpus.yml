@@ -243,9 +243,54 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # One zstd dictionary per language. Without this, every job trains its own from its own
+  # volume, and the merge can only recompress everything into one of them — measured at 2.2x
+  # the size (0.450 vs 0.200), i.e. 14 GB of text where 6.3 GB is achievable.
+  dict:
+    name: dictionary ${{ matrix.lang }}
+    needs: [plan, fetch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the build extras
+        run: uv sync --locked --extra build
+
+      - name: Download the volume
+        uses: actions/download-artifact@v8
+        with:
+          name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
+          path: ${{ runner.temp }}/slobs
+
+      - name: Train it
+        env:
+          LANG_CODE: ${{ matrix.lang }}
+        run: |
+          set -euo pipefail
+          uv run python -m slobindex.build.build_corpus \
+            --db "$RUNNER_TEMP/unused.db" --lang "$LANG_CODE" \
+            --train-dict "$RUNNER_TEMP/dict-$LANG_CODE.zstd" \
+            "$RUNNER_TEMP"/slobs/*.slob | sed -n 1p
+          ls -la "$RUNNER_TEMP"/dict-*.zstd
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dict-${{ matrix.lang }}
+          path: ${{ runner.temp }}/dict-${{ matrix.lang }}.zstd
+          retention-days: 7
+
   volume:
     name: volume ${{ matrix.lang }} ${{ matrix.vol }} shard ${{ matrix.shard }}/${{ matrix.shards }}
-    needs: [plan, fetch]
+    needs: [plan, fetch, dict]
     runs-on: ubuntu-latest
     timeout-minutes: 420
     strategy:
@@ -302,6 +347,12 @@ jobs:
           name: pageviews-${{ inputs.lang || 'both' }}
           path: ${{ runner.temp }}/pageviews
 
+      - name: Download the language dictionary
+        uses: actions/download-artifact@v8
+        with:
+          name: dict-${{ matrix.lang }}
+          path: ${{ runner.temp }}/dict
+
       - name: "Build volume shard (one pass: text + fts + links)"
         env:
           LANG_CODE: ${{ matrix.lang }}
@@ -317,6 +368,11 @@ jobs:
           # Runner core count varies with repo type (2 for private, 4 for public).
           # Pin it so the logs are comparable between runs.
           ARGS="--db $db --lang $LANG_CODE --jobs ${JOBS} --shard ${SHARD}/${SHARDS}"
+          # the shared dictionary: same bytes in every job, so the merge can copy segments
+          DICT="$RUNNER_TEMP/dict/dict-$LANG_CODE.zstd"
+          if [ -f "$DICT" ]; then ARGS="$ARGS --dict $DICT"; else
+            echo "::warning::no dictionary artifact; this part will train its own"
+          fi
           if [ -n "${LIMIT:-}" ]; then ARGS="$ARGS --limit $LIMIT"; fi
           if [ "$POPULARITY" = "true" ] && [ -f "$RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv" ]; then
             ARGS="$ARGS --popularity $RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv"
@@ -406,6 +462,12 @@ jobs:
           name: pageviews-${{ inputs.lang || 'both' }}
           path: ${{ runner.temp }}/pageviews
 
+      - name: Download the language dictionary
+        uses: actions/download-artifact@v8
+        with:
+          name: dict-${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
+          path: ${{ runner.temp }}/dict
+
       - name: Build the smoke corpus (most-viewed first)
         env:
           LANG_CODE: ${{ inputs.lang == 'both' && 'de' || inputs.lang || 'de' }}
@@ -418,6 +480,8 @@ jobs:
           # 500 is enough for the suite below and keeps the job to a couple of minutes;
           # the most-viewed articles are also the longest, so they set the rate.
           ARGS="--db $part --lang $LANG_CODE --jobs 1 --limit 500"
+          DICT="$RUNNER_TEMP/dict/dict-$LANG_CODE.zstd"
+          if [ -f "$DICT" ]; then ARGS="$ARGS --dict $DICT"; fi
           views="$RUNNER_TEMP/pageviews/views-$LANG_CODE.tsv"
           if [ "$POPULARITY" = "true" ] && [ -s "$views" ]; then
             ARGS="$ARGS --popularity $views"
