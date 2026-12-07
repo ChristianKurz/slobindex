@@ -56,213 +56,35 @@ popularity.
 
 ## Decisions, with the measurement that decided each
 
-### Pandoc: the nightly is usable, one shape still costs us
+### Closed: the wikitext/pandoc path
 
-Checked against pandoc nightly #2630 (2026-12-07), with the four upstream reports behind us:
+Dropped, not deferred. It was a spike from the start (the corpus comes from `.slob`), and a
+whole-dump run finally priced it:
 
-| issue | 3.14 | nightly |
+| | `.slob` path (shipped) | pandoc dump path |
 |---|---|---|
-| #12189 comment after a `{\|` opener | fails | fixed |
-| #12191 `=` inside a table cell | fails (3 of 646 slice articles) | fixed |
-| #12194 blank line after a caption | fails | fixed |
-| #12193 bare template line in a table | fails | **still open** |
+| throughput | 291 articles/s | **17 articles/s** |
+| markdown per article | 6.2 KB | ~50 KB |
+| 6.5 M articles | ~2 h of CI | ~106 worker-hours (5-6 h across 20 runners) |
+| failures | n/a (already rendered) | 0.66 % on 3.14 |
 
-So on the dump slice the nightly converts **646 of 646** where 3.14 loses 3, and our converter
-tests pass against it with the #12193 workaround — which needed a fix: the capability probe sent
-*one* template row, the nightly parses that, so `repair()` stopped stripping rows just when the
-periodic-table articles (two consecutive rows) still needed it. The probe now sends that shape.
+Converting the dump would cost eight times the bytes for a sixth of the speed, to produce a
+markdown rendering the `.slob` already contains. Removed: `build/wikitext.py`,
+`build/dump_reader.py`, their tests, `tools/dump_build.py`, and the two workflows that existed
+only to watch it (`pandoc-nightly`, `dump-build`). The test job no longer installs pandoc, so CI
+is faster and the tree says what it is.
 
-A random sample then found the last class of failure: 500 articles, **2 failures**, both Olympia
-"Teilnehmer" tables, both at `{|class= "wikitable"` — a space between an attribute and its quoted
-value. Pandoc rejects the table and the article with it, on both versions, so it is ours to
-repair: table lines are now tightened to `attr="value"`. After that both articles convert.
+What the effort bought, and what stays: **five upstream reports**, one filed today:
 
-**Input is `.slob`, not the wikitext dump.** A `.slob` already holds MediaWiki-rendered
-HTML; the dump is raw wikitext, and converting it means reimplementing MediaWiki's parser.
-The spike exists (`build/dump_reader.py`, `build/wikitext.py`) and is not the build path.
-Its real value was four upstream pandoc bug reports.
+| issue | state |
+|---|---|
+| #12205 a row separator with a bare quoted value aborts the document | **filed 2026-12-07** |
+| #12193 bare template line inside a table | still open upstream |
+| #12189 comment after a `{\|` opener | fixed on `main`, unreleased |
+| #12191 `=` inside a table cell | fixed on `main`, unreleased |
+| #12194 blank line after a caption | fixed on `main`, unreleased |
 
-**Solid segments, ~1000 articles.** Per-article compression cannot see cross-article
-redundancy; packing recovered 3.2× (1.462 GB → 0.457 GB on a real shard). Same idea as a
-ZIM cluster.
-
-**Level 19, no long-distance matching.** LDM gained 0 % at 120-article segments and 1.7 %
-at 30 MB for +13–15 % CPU. Level 19 already declares an 8 MB window, so pinning the window
-changes nothing; what needed fixing was the *reader*, which accepted a 2 GB window and now
-takes 128 MB.
-
-**Contentless FTS5, `detail=full`.** A plain-text column cost 3.2× the compressed markdown.
-`detail=column` saves 35 % and `detail=none` 58 %, but term frequency comes from the stored
-positions, so both make `bm25()` return 0 for every hit. `MATCH` still finds the same
-documents; they just stop being rankable.
-
-**Indexing 1500 characters.** FTS size tracks the indexed characters almost linearly
-(1500 → 1,073 B/article, 800 → 573 B, 400 → 315 B). 800 would remove 31 % of the file
-(6 GB on en). Kept at 1500 pending a recall measurement — the original 1500 was a guess,
-not a measurement.
-
-**No chunks.** The markdown is the small half (1.57 GB of 8.44 GB) and already compressed,
-so re-downloading it beats the chunk machinery; the index is 81 % and cannot be sliced
-usefully, so partial download would save at most 19 %.
-
-**No compressed-on-disk querying.** Keeping a file queryable costs compression, because the
-frame you must decompress to reach a page caps the match distance: 4 KB frames 1.73×,
-1 MB 2.17×, 4 MB 3.21×, whole file 5.05×. It would also need a native VFS per ABI. Decompress
-once instead — 989 MB/s, ~30 s for the index.
-
-**Pageviews, but no popularity order.** The merge used to rewrite `articles` in `pop DESC`
-order. Its two justifications are gone: partial downloads were dropped, and the FTS is keyed
-by `docs.id` rather than `articles.rowid`, so no ordering is needed for search correctness.
-Nothing reads `pop` at query time and an article costs the same to read at any offset, so the
-reorder bought nothing and left dead pages to reclaim. Measured cost was ~1 min of a 38.5-min
-merge (10 µs/article), so this was never a speed fix — it removes a rowid rewrite that has
-already caused one bug, and it lets `pop` be honest: it is a *build-time input* that lays out
-shards and picks the smoke corpus, and it is not shipped.
-
-**Parts carry no staged text.** Parts used to ship the first 1500 characters of every
-article as plain text so the merge could index it: 35 % of every part, and 10 GB of dead
-pages that then needed a VACUUM. The merge builds the index from `md_seg` instead, one
-decompression per segment.
-
-**Parsing the HTML once.** `markdownify(html)` re-parsed a soup we had already built;
-`convert_soup()` made conversion 31.5 → 17.7 ms/article and shards 1.7× faster, byte for
-byte identical output.
-
-**Pageviews come from one pass with parallel decompression.** The monthly file is a single
-bz2 stream (one `BZh` header in 8 MB), so mid-stream init is impossible and binary search is
-out; `pbzip2` on ~1 MB blocks decompresses it in parallel instead. The 13-minute stage is
-**download**-bound (~5.4 MB/s from dumps.wikimedia.org, 3.86 GB), not decompression-bound —
-an earlier version of this note said the opposite from a figure measured on a phone. Row parsing was also O(n²) — `buf.split(b"\n", 1)` per line copied
-the remaining buffer 339 s for 11 MB of rows, against 0.14 s when the chunk is split once.
-
-## Corrected claims
-
-Recorded because they were stated confidently and were wrong:
-
-- "pandoc drops formulas". It does not; the AST carries `\color`/`\tfrac` verbatim. The real
-  differences are whitespace normalisation and templates reaching the output as raw spans.
-- "1,135,600 articles". That summed `meta.complete:<vol>`, which every shard overwrote with
-  its own count. The corpus is 5,147,202.
-- "the merge is verified". It was not: nothing checked that segments survived, and they
-  did not.
-- "popularity ordering gives query locality". Nothing reads `pop` at query time.
-- "q30 at 330 px is enough on a phone". SSIMULACRA2 puts it at 49.4, i.e. clearly damaged.
-  The first JXL comparison said otherwise (JXL *worse* at 2x the bytes) because it scored a
-  330 px JPEG against a 500 px JXL judged by plain SSIM and, worse, against a 500 px reference
-  that was itself one of the candidates.
-- "Wikimedia serves 40/60/120/250/330/500/960 px". It also serves 1920, and refuses 640,
-  1024, 1280 and 1600 outright.
-- "shipping a JXL prefix is impossible". Only the *CLI* refuses it; libjxl's own API flushes
-  partial images, and the decoders browsers ship (jxl-rs) have explicit progressive support.
-- "a prefix would be a cheap way to get quality early". Measured: at 9 KB a prefix of a
-  progressive 500 px file scores 5.6 against 54.7 for a complete 330 px q30 JPEG. It needs
-  16-25 KB to catch up.
-
-## Later
-
-- **Wikidata enrichment.** One generic infobox from a fixed property allowlist (~P31, P625,
-  P1082, P2046, P571/P576, P17, P131, P1376, P6, P19/P20, P106, P18, P856), labelled per
-  language from Wikidata itself. Lossy by design: no per-wiki styling, no infobox images.
-  Start from `latest-truthy` (43.8 GB, not 197.8 GB), keep only QIDs a corpus actually has,
-  drop everything outside the allowlist while streaming.
-- **Dated versions.** Without chunks a version is a pair of dated files, which is much
-  simpler than the immutable-chunk design this plan used to carry.
-- **Semantic search in CI**, and a content-hash cache for the vectors.
-
-## Images (next piece of work)
-
-Goal: a reader should see the visuals without a network, and a slightly blurry picture
-is enough on a phone. Existing groundwork in `fetch_images.py`: a separate `images.db`
-(`url_key, url, mime, width, height, bytes`), a thumbnail ladder, `shrink_url()` to ask for a
-smaller rendition, and a viewer that rewrites `<img src>` to the local store when the key is
-present.
-
-**The ladder is shorter than it looks.** Measured 2026-12-06 by asking one Commons file for
-every width from 20 to 2560 px: only **40, 60, 120, 250, 330, 500, 960, 1920** were served;
-640, 1024, 1280 and 1600 came back HTTP 400 ("use thumbnail sizes listed on …"). So the width
-cannot be chosen freely — and 1920, the widest one, turns out to matter (next section). The
-host also throttles hard: probes spaced 0.15 s apart got 429s, which is why the CI download
-sleeps 1.2 s between images and backs off on 429 rather than retrying at once.
-
-### There *is* a per-image popularity file
-
-[Wikimedia mediacounts](https://dumps.wikimedia.org/other/mediacounts/), daily, one
-`.tsv.bz2` per day, **2.39 GB compressed** for 2026-12-05. Rows are
-`<url-path> <bytes> <requests> ...` where the path is on `upload.wikimedia.org` — global, so
-an image used by de, en and es is one row. One recent day is enough: image popularity is
-stable over months, unlike article traffic.
-
-Our own keys are already global too: `key_of()` strips the host and the `/wikipedia/` prefix,
-so the same Commons picture referenced from de and en is **one row**. The two key shapes
-differ by a `/thumb/` segment and a trailing size suffix, so the join needs a normalisation,
-not a redesign.
-
-### What an 8 GB store actually buys (measured)
-
-Sampled 79 real 330 px renditions from a corpus, then applied a policy — JPEG → q30
-progressive, PNG (diagrams, maps) → palette-64 — and measured:
-
-| | mean | median |
-|---|---|---|
-| 330 px as Wikimedia serves it | 37 KB | 20 KB |
-| after the policy | **9 KB** | 6 KB |
-
-Format mix matters: 38 JPEG (photographs, 10 KB after q30), 40 PNG (diagrams, 6 KB after
-palette), 1 GIF. PNG must not become JPEG — text and edges blur.
-
-**Wikimedia thumbnails are baseline, not progressive** (0 of 30 sampled JPEGs carried the
-flag). Recompression is cheap anyway, and for a different reason: they are encoded at high
-quality for their pixel count, so q30 at 330 px costs little visually. Ours can be written
-progressive (`progressive=True`) — same bytes, renders top-down while loading.
-
-Two facts fix the coverage arithmetic:
-
-- **75 % of articles reference at least one image** (482 of 646 in a real dewiki slice,
-  8.1 image references per article on average);
-- **the 986,000 most-read titles carry 94.0 % of all pageviews** (of 6.26 M titles,
-  587 M views).
-
-| budget | per image | images | of all articles | of image-bearing | read demand covered |
-|---|---|---|---|---|---|
-| 8 GB, 330 px as fetched | 37 KB | 225 k | 4.4 % | 5.8 % | ~80 % |
-| **8 GB, after the policy** | **9 KB** | **986 k** | **19 %** | **26 %** | **94 %** |
-
-So: **~19 % of articles get their lead image — and that is 94 % of what people actually
-read.** Without the recompression step the same 8 GB covers 4.4 %, which is the argument for
-doing it.
-
-### The merge costs 2.2x the size, and the dictionary is why (measured, twice)
-
-The merge produces a correct corpus — **5,147,202 articles == docs, 32,104,829 edges**, all 12
-parts, 38,095 duplicate rows dropped (matching the measured volume overlap exactly) — but it is
-far bigger than the parts it came from:
-
-| | raw markdown | md_seg | ratio |
-|---|---|---|---|
-| one part (621,712 articles, 3,109 segments) | 3.86 GB | 772 MB | **0.200** |
-| merged, vol01's dictionary (run #6) | ~31 GB | 14.4 GB | 0.456 |
-| merged, no dictionary at all (run #7) | ~31 GB | 14.1 GB | 0.450 |
-
-Two corrections of my own, both from measuring on the wrong text:
-
-1. First I blamed the *mismatched* dictionary alone. Recompressing without any dictionary barely
-   helped (14.4 → 14.1 GB), so that was not the whole story.
-2. My segment-size sweep said a dictionary earns nothing above ~1 MB per segment. That sweep
-   sliced one 49 MB file of **98 KB articles**; the real corpus averages **6.2 KB per article**,
-   and short documents are exactly where a trained dictionary pays. On this corpus it is worth
-   **2.2x** (0.200 with each volume's dictionary, 0.45 without).
-
-So the only way to keep the parts' compression is to keep the parts' dictionaries. Two options:
-
-- **Per-segment dictionary (schema v5).** `md_seg(seg, dict, data)`, the text file carries each
-  part's dictionary (110 KB each), and the reader picks per segment. Merge then copies blobs
-  verbatim — no decompression, no recompression, ~6.3 GB instead of 14.1 GB, and faster merges.
-  Costs a schema change, but nothing shipped yet.
-- **One dictionary per language, trained in the build** (`build_corpus --dict FILE`, already
-  implemented). Then all parts share it and merge copies verbatim too — but it needs a rebuild
-  (~4 h of CI) to produce parts that use it.
-
-Recommendation: the first, because it fixes the artifact from the parts that already exist.
+Those were all found by converting real articles, which is the useful form this spike took.
 
 ### The rendition: 700 px, d10, centre-first (measured)
 
