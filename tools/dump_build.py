@@ -36,16 +36,24 @@ def open_stream(url, chunk=1 << 20):
     if url.startswith(("http://", "https://")):
         r = urllib.request.urlopen(
             urllib.request.Request(url, headers={"User-Agent": "slobindex-ci/1.0"}), timeout=300)
-        dctx = bz2.BZ2Decompressor()
-
         def gen():
+            # Wikimedia dumps are *multi-stream* bz2: each block is its own stream, so a
+            # finished decompressor must be replaced rather than fed more bytes. Treating them
+            # as one stream ends the XML mid-document after a few MB — which is what the first
+            # whole-dump attempt did (6,400 articles, then a parse error).
+            dctx = bz2.BZ2Decompressor()
             while True:
                 raw = r.read(chunk)
                 if not raw:
                     break
-                yield dctx.decompress(raw)
-            if not dctx.eof:
-                raise OSError("truncated bz2 stream")
+                while raw:
+                    out = dctx.decompress(raw)
+                    more = dctx.unused_data if dctx.eof else b""
+                    if dctx.eof:
+                        dctx = bz2.BZ2Decompressor()
+                    raw = more
+                    if out:
+                        yield out
 
         return io.BufferedReader(_Generator(gen()))
     return bz2.open(url, "rb")
@@ -148,7 +156,17 @@ def main(argv=None):
         batch = []
         pending = []
         last = time.time()
-        for pid, title, text in dump_reader.iter_pages(stream):
+        import xml.etree.ElementTree as ET
+
+        pages = dump_reader.iter_pages(stream)
+        while True:
+            try:
+                pid, title, text = next(pages)
+            except StopIteration:
+                break
+            except ET.ParseError as e:
+                print("stream ended mid-document: %s" % e, flush=True)
+                break
             batch.append((pid, title, text))
             if len(batch) < a.batch:
                 continue
