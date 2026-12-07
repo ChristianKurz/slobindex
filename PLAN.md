@@ -369,6 +369,19 @@ adds credentials, a bucket and a lifecycle to keep. So: packs plus ranges for th
 product; mirroring those packs to an object store later is a distribution choice, not a design
 change.
 
+**Growing over time, tranche by tranche.** Because the order is a total one (score, then key),
+publishing can be append-only: each release takes the next band of the ranking and writes it as
+a new `images-<lang>-NN.pack`, leaving earlier packs untouched. A reader who downloaded the first
+two packs keeps them and adds the third; nothing is rewritten and each pack is verified by its
+own sha256. That is also why the tie-break had to be fixed in `rank_images.py`: with an arbitrary
+order among equal scores, an image could drift from tranche 1 to tranche 2 between releases and
+force a republish.
+
+The cost of append-only is that a picture that becomes famous later sits in a later tranche, and
+the ranking is recomputed monthly while published tranches stay frozen. A "hot" pack that
+re-ships the current top-N regardless of membership would fix that if it ever matters — it is a
+policy on top of the same layout, not a different one.
+
 **Volume.** All images, ranked, is the right input: 986k keys already carry 94 % of read demand,
 and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since
 the order does not change.
