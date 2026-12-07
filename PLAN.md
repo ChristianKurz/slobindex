@@ -117,6 +117,9 @@ Recorded because they were stated confidently and were wrong:
   1024, 1280 and 1600 outright.
 - "shipping a JXL prefix is impossible". Only the *CLI* refuses it; libjxl's own API flushes
   partial images, and the decoders browsers ship (jxl-rs) have explicit progressive support.
+- "a prefix would be a cheap way to get quality early". Measured: at 9 KB a prefix of a
+  progressive 500 px file scores 5.6 against 54.7 for a complete 330 px q30 JPEG. It needs
+  16-25 KB to catch up.
 
 ## Later
 
@@ -211,45 +214,47 @@ should encode at, say, 660-960 px for a 330 CSS px slot rather than at exactly 3
 It also says the plan's quality knob was set too low: **q30 at 330 px scores 49.4, "clearly
 damaged"**. Whatever format wins, that number is not shippable.
 
-### JXL truncation: a CLI policy, not a decoder limit (corrected)
+### JXL truncation: possible, and not worth it (measured)
 
-First reading was wrong. `djxl` refuses a truncated codestream —
+The idea was: ship a prefix of one big JXL, let the decoder render what arrived, fetch the rest
+when the reader wants detail. It survives every mechanical objection and then loses on bytes.
 
-```
-e is truncated (total bytes: 11735, processed bytes: 11735)
-and --allow_partial_files is not present.
-```
+**It is mechanically possible.** `djxl` refuses a truncated codestream, and
+`--allow_partial_files` is not in the build we have — not in Ubuntu's libjxl 0.7, and not in
+Debian trixie's 0.11.2 either (checked by running `djxl --help` inside trixie). The *library*
+has always supported it: feed bytes, and `JxlDecoderFlushImage` returns what is decodable,
+documented as "maximum once per frame, when a 8x8th resolution (DC) image is ready (the image
+data is still returned at full resolution, giving upscaled DC)". `tools/jxl_prefix.py` drives
+that through ctypes, which is why it runs on the phone with libjxl 0.13 and no CLI tools at all.
 
-— but that is a *command-line* default, not a limitation of the format or the library.
-`djxl --allow_partial_files` is a real flag in upstream libjxl (it is in Debian's manpage);
-Ubuntu's build just does not ship it. The library itself has always supported the idea:
+**Two preconditions, both verified.** Progressive encoding is required — a non-progressive
+varDCT file has no early DC, and libjxl answers `JXL_DEC_ERROR` for every prefix (measured: 0 of
+3 large photos at 5-50 % of the stream). `cjxl -p/--progressive` exists from libjxl 0.11;
+Ubuntu's 0.7 has no such flag, which is why every earlier sample was silently non-progressive.
+With `-p` in a trixie container, **4 of 6 prefixes decoded at 4 KB**.
 
-- `JxlDecoderFlushImage` returns whatever is decodable so far, and libjxl documents the
-  default progression point as "maximum once per frame, when a 8x8th resolution (DC) image is
-  ready (the image data is still returned at full resolution, giving upscaled DC)";
-- `JxlDecoderSetProgressiveDetail` asks for finer steps (kDC, kPasses, kGroups, …);
-- `JXL_DEC_FRAME_PROGRESSION` marks those points.
+**And here is why it loses.** Scored against a 330 px reference, at *the same bytes* as the
+330 px q30 JPEG the plan already ships (SSIMULACRA2, higher is better):
 
-So a prefix *is* decodable — by anything that drives the library rather than the CLI.
-`tools/jxl_prefix.py` does exactly that through ctypes, which is why it runs on the phone:
-Termux has libjxl 0.13 with `JxlDecoderFlushImage` exported and **no** cjxl or djxl at all.
+| image | plan: 330 px q30 | prefix of the 500 px progressive JXL at the plan's bytes | same prefix at 16 KB |
+|---|---|---|---|
+| 1 | 50.3 (9.8 KB) | **−63.5** | −62.2 |
+| 2 | 88.5 (2.9 KB) | 69.8 | 91.6 |
+| 3 | 83.1 (9.6 KB) | **29.7** | 82.3 |
+| 4 | 45.6 (6.9 KB) | **−2.1** | 78.7 |
+| 5 | 54.7 (9.3 KB) | **5.6** | 61.0 |
 
-**What the browsers use** matters here and is not libjxl: Chrome 155+ and Firefox decode
-JPEG XL with `jxl-rs`, the pure-Rust decoder, which advertises "improved support for
-progressive rendering" and whose Rust API is the same event/bitstream model
-(`JxlDecoder::process` emitting `Event`s incl. frame progression). Chrome's launch post sells
-"fine-grained progressive decoding" as a reason to pick the format. Whether Blink *paints* a
-truncated response is still unverified — and it does not have to be, because our viewer can
-decode the prefix itself and serve a complete image.
+A prefix does not merely look soft: the first pass is the low-frequency image of a *larger*
+picture, and until more of it arrives it is visibly wrong (negative scores). To match what a
+complete 330 px q30 JPEG delivers at 9 KB, the prefix needs 16-25 KB. The byte budget is spent
+on the LF pass of an image the reader is not going to get, which is the exact opposite of what
+"spend bytes on pixels" wants.
 
-Two known caveats from prior art: with `--allow_partial_files`, libjxl issue #329 reports
-uneven quality — early regions better than late ones, since the decoder applies whatever
-arrived — and bhouston/hdrify#246 is the same wish from a JS decoder, still open, because
-jxl-rs throws `JXL: truncated frame sections` by default.
-
-That leaves the open question measurable rather than theoretical: at 8 KB of a 960 px
-progressive file, what does the flush actually look like, and how does it score against a
-330 px q30 JPEG of the same bytes?
+So: **no prefix shipping.** One complete rendition per image, fetched or upgraded on demand —
+which is the original on-demand design, now with a measurement behind it instead of a hunch.
+The tools stay (`tools/jxl_prefix.py`, `tools/jxl_progressive_probe.py`) because they answer the
+question in one dispatch if anything changes (e.g. jxl-rs gaining partial decoding that Blink
+paints, which would make the prefix render *without* our decoder).
 
 ### Design
 
