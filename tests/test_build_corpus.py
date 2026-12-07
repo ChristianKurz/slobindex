@@ -100,7 +100,13 @@ def test_duplicate_titles_collapse_to_one_article(tmp_path, monkeypatch, slob):
 
 
 def test_doc_ids_dense_and_edges_resolve(tmp_path, monkeypatch, slob):
-    """Doc ids must index only rows that exist, or edges point at nothing."""
+    """Doc ids must index only rows that exist, and edges name articles by title.
+
+    Edges are stored as titles, not as this part's local ids: a part cannot know the ids its
+    neighbours will assign, and resolving locally is what silently dropped every cross-part link
+    (measured at 3 % of links surviving). The merge resolves them once, against the finished
+    `docs` table.
+    """
     pages = {
         "Katze": page("Katze", "Eine Katze.", links=["Tiger"]),
         "Tiger": page("Tiger", "Ein Tiger.", links=["Katze"]),
@@ -109,27 +115,31 @@ def test_doc_ids_dense_and_edges_resolve(tmp_path, monkeypatch, slob):
     con = sqlite3.connect(db)
     ids = [r[0] for r in con.execute("SELECT id FROM docs ORDER BY id")]
     assert ids == list(range(1, len(ids) + 1)), "docs ids must have no holes"
-    orphans = con.execute(
-        "SELECT count(*) FROM edges e LEFT JOIN docs s ON s.id=e.src"
-        " LEFT JOIN docs t ON t.id=e.dst WHERE s.id IS NULL OR t.id IS NULL"
-    ).fetchone()[0]
+    # each edge's source is an article of this part; its target may live in another part
+    sources = {r[0] for r in con.execute("SELECT src FROM edges")}
+    keys = {r[0] for r in con.execute("SELECT key FROM docs")}
     con.close()
-    assert orphans == 0
+    assert sources <= keys, "an edge must start at an article in this part"
 
 
-def test_edges_to_skipped_articles_are_dropped(tmp_path, monkeypatch, slob):
-    """A link to an article whose page is missing must not become an orphan edge."""
+def test_edges_to_articles_outside_the_part_are_kept(tmp_path, monkeypatch, slob):
+    """A link to an article this part does not contain must survive — it may be in another part.
+
+    This is the opposite of the old behaviour, which resolved edges against the part's own doc
+    table: a link into a later part did not join and was dropped, so a 19-shard build would keep
+    roughly a nineteenth of the graph.
+    """
     pages = {"Katze": page("Katze", "Eine Katze.", links=["Tiger", "Maus"])}
     db, _ = build(tmp_path, monkeypatch, slob, pages, dangling=["Tiger", "Maus"])
     con = sqlite3.connect(db)
-    edges = con.execute("SELECT count(*) FROM edges").fetchone()[0]
-    orphans = con.execute(
-        "SELECT count(*) FROM edges e LEFT JOIN docs s ON s.id=e.src"
-        " LEFT JOIN docs t ON t.id=e.dst WHERE s.id IS NULL OR t.id IS NULL"
-    ).fetchone()[0]
+    con.execute("SELECT count(*) FROM edges").fetchone()[0]
+    # each edge's source is an article of this part; its target may live in another part
+    sources = {r[0] for r in con.execute("SELECT src FROM edges")}
+    keys = {r[0] for r in con.execute("SELECT key FROM docs")}
+    targets = {r[0] for r in con.execute("SELECT dst FROM edges")}
     con.close()
-    assert orphans == 0
-    assert edges == 0, "both targets were skipped, so there is nothing to point at"
+    assert sources <= keys, "an edge must start at an article in this part"
+    assert targets == {"Tiger", "Maus"}, "targets outside the part are kept, by title"
 
 
 def test_a_part_carries_no_index_text(tmp_path, monkeypatch, slob):

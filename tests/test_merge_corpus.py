@@ -607,3 +607,36 @@ def test_a_title_in_two_parts_leaves_no_hole_in_the_segment(tmp_path, monkeypatc
     assert "Bauhaus" in text
     assert "längere Fassung" not in text, "the dropped copy's bytes must be gone too"
     assert segs == 1, "an empty segment for the dropped copy must not be shipped"
+
+
+def test_an_edge_pointing_into_a_later_part_survives_the_merge(tmp_path, monkeypatch):
+    """Edges used to be resolved against `docs` while it was still being built.
+
+    An article in part 1 that links to an article in part 2 did not join, so the edge was
+    dropped without a word. That is why a 12-part merge reported 32.1 M edges and a 5-part merge
+    of the same corpus 63.6 M: fewer parts, fewer unresolved cross-part links. Edges are now
+    staged by key and resolved once every part has been read.
+    """
+
+    # part 1 links to "Zebra", which only exists in part 2
+    link = ('<a id="view-online-link" href="http://de.wikipedia.org/wiki/Zebra">Zebra</a>'
+            "<p>Siehe <a href='/wiki/Zebra'>Zebra</a>.</p>")
+    two = [("01", ("Aal", link)), ("02", ("Zebra", "<p>Ein Tier.</p>"))]
+    for part, (title, body) in two:
+        monkeypatch.setattr(bc.slobread, "Slob",
+                            lambda p, t=(title, body): FakeSlob({t[0]: t[1]}))
+        bc.build(str(tmp_path / ("corpus-part-de-vol%s.db" % part)), ["fake.slob"], "de",
+                 verbose=False, jobs=1)
+
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    con = core.open_corpus(str(out / "corpus-de.db"))
+    try:
+        n = con.execute("SELECT count(*) FROM edges").fetchone()[0]
+        pairs = con.execute(
+            "SELECT s.key, d.key FROM edges e JOIN docs s ON s.id=e.src"
+            " JOIN docs d ON d.id=e.dst").fetchall()
+    finally:
+        con.close()
+    assert pairs == [("Aal", "Zebra")], pairs
+    assert n == 1

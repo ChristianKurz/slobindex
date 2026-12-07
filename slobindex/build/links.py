@@ -9,8 +9,14 @@ import urllib.parse
 _TITLE = re.compile(r'<a[^>]*id="view-online-link"[^>]*href="([^"]*)"[^>]*>(.*?)</a>', re.S)
 _GEO = re.compile(r'href="geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"', re.I)
 _HREF = re.compile(r'href="([^"]*)"', re.I)
-_SKIP_PREFIX = ("#", "http:", "https:", "//", "~/", "geo:", "mailto:", "ftp:",
-                "javascript:", "data:", "tel:")
+_SKIP_PREFIX = ("#", "~/", "geo:", "mailto:", "ftp:", "javascript:", "data:", "tel:")
+# Aard2 renders an article link as an *absolute* URL — `href="http://de.wikipedia.org/wiki/Coratti"`
+# — so treating "http:" as external dropped nearly the whole graph. Measured on a real slob: a
+# 1,000-article part kept 48 edges against 1,515 links (3 %). Wikipedia URLs are links; every
+# other host still is not.
+WIKI_URL = re.compile(
+    r"^(?:https?:)?//(?P<lang>[a-z][a-z-]*)\.(?:m\.)?wikipedia\.org/wiki/(?P<title>[^?#]+)",
+    re.I)
 # Non-article namespaces are not edges, whatever their language. MediaWiki renders
 # [[Kategorie:…]]/[[Vorlage:…]] as links in some skins; left in, they become edges to
 # titles that never exist as articles (the old `drop=` parameter tried to paper over
@@ -74,9 +80,15 @@ def link_targets(markup):
     """
     seen = set()
     for h in _HREF.findall(markup):
-        if h.startswith(_SKIP_PREFIX):
+        m = WIKI_URL.match(h)
+        if m:
+            t = urllib.parse.unquote(m.group("title")).replace("_", " ").strip()
+        elif h.startswith(("http://", "https://", "//")):
+            continue                       # a link to somewhere that is not a Wikipedia article
+        elif h.startswith(_SKIP_PREFIX):
             continue
-        t = urllib.parse.unquote(h.split("#", 1)[0]).replace("_", " ").strip()
+        else:
+            t = urllib.parse.unquote(h.split("#", 1)[0]).replace("_", " ").strip()
         if not t or t in seen:
             continue
         if _SKIP_NAMESPACE.match(t):

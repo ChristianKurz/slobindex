@@ -477,10 +477,12 @@ def _merge_workers(con, scratch, vol, next_id, verbose):
             except OSError:
                 pass
 
-    # edges arrive as (src title, dst title); keep the pairs whose ends became docs
-    pairs = {(key2id[a], key2id[b]) for a, b in edges
-             if a in key2id and b in key2id and a != b}
-    con.executemany("INSERT OR IGNORE INTO edges VALUES(?,?)", sorted(pairs))
+    # Edges are stored as *titles*, not as this part's local doc ids. Resolving them here meant
+    # a link to an article in another part did not resolve and was dropped — measured at 3 % of
+    # the links surviving in a 1,000-article part (48 of 1,515), and a full-corpus graph that was
+    # in reality almost empty. The merge resolves them once every part is in.
+    pairs = {(a, b) for a, b in edges if a != b}
+    con.executemany("INSERT OR IGNORE INTO edges(src,dst) VALUES(?,?)", sorted(pairs))
 
     # No FTS and no staged text in a part: the index is built once, in the merge, from
     # md_seg. Carrying the text here cost 35 % of every part and 10 GB of dead pages.

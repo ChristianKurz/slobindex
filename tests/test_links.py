@@ -98,3 +98,22 @@ def test_link_targets_keeps_document_order():
 
 def test_link_targets_yields_nothing_for_plain_text():
     assert list(links.link_targets("no links at all")) == []
+
+
+def test_aard2_renders_article_links_as_absolute_wikipedia_urls():
+    """The graph was nearly empty because "http:" was treated as external.
+
+    Verified on a real slob: aard2 writes `<a href="http://de.wikipedia.org/wiki/Coratti">`.
+    Skipping every http(s) href therefore dropped 97 % of the links — a 1,000-article part kept
+    48 edges against 1,515 links. Wikipedia URLs are the graph; other hosts still are not.
+    """
+    from slobindex.build.links import link_targets
+
+    html = ('<a href="http://de.wikipedia.org/wiki/Coratti">Coratti</a>'
+            '<a href="https://de.wikipedia.org/wiki/Berlin">Berlin</a>'
+            '<a href="https://en.wikipedia.org/wiki/Tiger_woods">Tiger</a>'
+            '<a href="https://example.org/x">external</a>'
+            '<a href="//de.wikipedia.org/wiki/Weimar">Weimar</a>'
+            '<a href="~/css/x.css">style</a>'
+            '<a href="Direkt">relative</a>')
+    assert list(link_targets(html)) == ["Coratti", "Berlin", "Tiger woods", "Weimar", "Direkt"]

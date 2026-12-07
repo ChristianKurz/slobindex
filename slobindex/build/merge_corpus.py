@@ -157,6 +157,7 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         out = os.path.join(out_dir, "corpus-%s.db" % lang)
         con = sqlite3.connect(out)
         con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;")
+        con.execute("CREATE TABLE IF NOT EXISTS edge_stage(src_key TEXT, dst_key TEXT)")
         con.execute("ATTACH DATABASE ? AS src", (files[0],))
         # Tables AND plain indexes: docs_key is a UNIQUE INDEX, not a table constraint,
         # so dropping it would let INSERT OR IGNORE INTO docs keep duplicate titles
@@ -190,14 +191,13 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                 f"INSERT OR IGNORE INTO docs({DOCS_SEL})"
                 f" SELECT {DOCS_SEL} FROM w.docs"
             )
-            con.execute(
-                "INSERT OR IGNORE INTO edges(src,dst)"
-                " SELECT s2.id, d2.id FROM w.edges e"
-                " JOIN w.docs s ON s.id = e.src"
-                " JOIN docs s2 ON s2.key = s.key"
-                " JOIN w.docs d ON d.id = e.dst"
-                " JOIN docs d2 ON d2.key = d.key"
-            )
+            # Edges are resolved by *key* into a staging table and stored as ids only after
+            # every part has been read. Resolving per part (the previous shape) meant an edge
+            # pointing into a part that had not been merged yet simply did not join, and was
+            # dropped — which is why a 12-part merge reported 32.1 M edges and a 5-part merge
+            # of the same corpus 63.6 M.
+            # edges hold titles in a part, so they need no local resolution here
+            con.execute("INSERT INTO edge_stage(src_key, dst_key) SELECT src, dst FROM w.edges")
             # `seg` numbering is per part, like docs.id and edges were: every part starts
             # at segment 0. Copying md_seg as-is therefore made the second part's segments
             # collide with the first part's and be silently DROPPED, leaving its articles
@@ -289,6 +289,19 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # Nothing reads `pop` at query time, and reading an article costs the same at any
         # offset, so rewriting 5 M rows bought nothing and left dead pages to reclaim.
         stamp(con)
+        # Every doc is known now, so an edge can be resolved in one pass and deduplicated.
+        if verbose:
+            staged = con.execute("SELECT count(*) FROM edge_stage").fetchone()[0]
+            print("%s: resolving %d staged edge(s)" % (lang, staged), flush=True)
+        con.execute(
+            "INSERT INTO edges(src, dst)"
+            " SELECT DISTINCT s.id, d.id FROM edge_stage e"
+            " JOIN docs s ON s.key = e.src_key"
+            " JOIN docs d ON d.key = e.dst_key"
+            " WHERE s.id != d.id")
+        con.execute("DROP TABLE edge_stage")
+        con.commit()
+
         if not shared:
             # nothing was compressed with it, so shipping a dictionary row would only invite a
             # reader to use the wrong one
