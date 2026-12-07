@@ -1,0 +1,120 @@
+# Build the shipped image packs: rank, fetch, encode, pack.
+#
+# The layout is decided and measured (see PLAN.md): rank every image by pageview x position
+# decay, take the top N, encode each at 700 px / -d 10 / -p / centre-first (~8 KB, score ~79),
+# and write packs in rank order with a 2 KB prefix variant. Then "the first 200k images" is a
+# download and "improve this one" is a range request against the pack.
+#
+# Runs in a Debian trixie container because cjxl has to be libjxl >= 0.11: Ubuntu's 0.7 cannot
+# even ask for progressive encoding.
+name: build-images
+
+on:
+  workflow_dispatch:
+    inputs:
+      parts_from_run:
+        description: "run id with the corpus-de and pageviews-de artifacts (required)"
+        required: true
+      limit:
+        description: "images to ship"
+        default: "200000"
+      width:
+        description: "encode width"
+        default: "700"
+      distance:
+        description: "cjxl -d"
+        default: "10"
+      prefix_bytes:
+        description: "bytes kept as the preview prefix"
+        default: "2048"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-images-${{ inputs.parts_from_run }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    container: debian:trixie-slim
+    steps:
+      - name: Install the tools
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            git ca-certificates python3 python3-pip python3-venv libjxl-tools
+          cjxl --version
+          cjxl --help -v -v 2>&1 | grep -c progressive >/dev/null || {
+            echo "::error::this cjxl has no progressive support"; exit 1; }
+
+      - uses: actions/checkout@v7
+
+      - name: Python deps
+        run: |
+          set -euo pipefail
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install --quiet --upgrade pip
+          /opt/venv/bin/pip install --quiet zstandard
+
+      - name: Download the corpus
+        uses: actions/download-artifact@v8
+        with:
+          name: corpus-de
+          path: ${{ runner.temp }}/corpus
+          run-id: ${{ inputs.parts_from_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download the pageviews
+        uses: actions/download-artifact@v8
+        with:
+          name: pageviews-de
+          path: ${{ runner.temp }}/views
+          run-id: ${{ inputs.parts_from_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Reassemble the split corpus
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/corpus"
+          ls -la | sed -n '1,12p'
+          for base in corpus-de.db corpus-de-text.db; do
+            if [ -f "$base.part00" ]; then
+              cat "$base".part* > "$base"
+              rm -f "$base".part*
+            fi
+          done
+          ls -la
+
+      - name: Build the packs
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/images"
+          /opt/venv/bin/python -m slobindex.build.build_images \
+            --corpus "$RUNNER_TEMP/corpus/corpus-de.db" \
+            --views "$RUNNER_TEMP/views/views-de.tsv" \
+            --out "$out" \
+            --limit="${{ inputs.limit }}" \
+            --width="${{ inputs.width }}" \
+            --distance="${{ inputs.distance }}" \
+            --prefix-bytes="${{ inputs.prefix_bytes }}"
+          du -sh "$out"; ls -la "$out" | sed -n '1,10p'
+
+      - name: Manifest
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/images"
+          { echo "images packs:"; sha256sum images-*.pack images-*.prefix images-*.idx
+            echo; cat manifest.json; } > MANIFEST.txt
+          cat MANIFEST.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: images-de
+          path: ${{ runner.temp }}/images
+          retention-days: 14
