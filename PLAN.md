@@ -227,12 +227,34 @@ So the only way to keep the parts' compression is to keep the parts' dictionarie
 
 Recommendation: the first, because it fixes the artifact from the parts that already exist.
 
-### What the images cost to ship (measured for complete files)
+### The rendition: 700 px, d10, centre-first (measured)
+
+Fixed: **700 px, `-d 10 -p --group_order=1`, default effort**. A complete file is ~8 KB and scores
+79 against a 330 px reference (~90 reads as visually indistinguishable). Measured complete files,
+8 real images, SSIMULACRA2:
+
+| rendition | per image | score |
+|---|---|---|
+| 330 px, d4 | 8 KB | 75 |
+| **700 px, d10, g1** | **8 KB** | **79** |
+| 960 px, d12 | 11.5 KB | 83 |
+| 1920 px, d12 | 30.8 KB | 88 |
+
+700 px buys the same bytes as a 330 px file and 4 points more, because the reader's downscale
+averages the artefacts away — and 700 px still fills a 330 CSS px slot at 2x. Pushing further
+(960, 1920) costs 44 % and 285 % more for the last few points.
+
+Storage at 8 KB per image:
+
+| images shipped | full files | 2 KB prefix pack |
+|---|---|---|
+| 200k | 1.5 GB | 400 MB |
+| 500k | 3.9 GB | 1 GB |
+| 986k (94 % of read demand) | 7.6 GB | 2 GB |
 
 Shipping a *complete* progressive JXL changes the economics: the reader can stop at a prefix for
 a fast preview and take the rest only when it matters, so the store's cost is the finished file
-and the preview is free. Sizes below are measured complete files (8 real images, SSIMULACRA2
-against a 330 px reference where ~90 reads as visually indistinguishable):
+and the preview is free.
 
 | rendition | per image | score | 986k images (94 % of read demand) |
 |---|---|---|---|
