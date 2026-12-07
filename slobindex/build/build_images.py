@@ -39,6 +39,9 @@ import urllib.request
 from ..fetch_images import MAX_PX, SVG_CAP_BYTES, key_of, shrink_url, source_width
 
 UA = "slobindex/1.0 (+https://github.com/ChristianKurz/slobindex)"
+# reason -> count for images that produced no payload, so a silent skip cannot look like an
+# empty corpus (500 ranked, 14 written, was the first sign of this)
+DROPPED: dict = {}
 THUMB = re.compile(r"(https?://[^/]+)(/wikipedia/[^/]+/thumb/[0-9a-f]/[0-9a-f]{2}/[^/]+)/[^/]+$")
 
 
@@ -138,6 +141,7 @@ def build(corpus_db, views_tsv, out_dir, limit, *, width=700, distance=10, effor
     kept_in_pack = 0
     pack_no = 0
     written = 0
+    dropped = DROPPED
     for start in range(0, len(ranked), chunk):
         part = ranked[start:start + chunk]
         got = _fetch_part(part, width=width, distance=distance, effort=effort,
@@ -159,12 +163,15 @@ def build(corpus_db, views_tsv, out_dir, limit, *, width=700, distance=10, effor
     if writer is not None:
         manifest["packs"].append(writer.close())
     manifest["lang_images"] = written
+    manifest["dropped"] = dict(dropped)
     with open(os.path.join(out_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     if verbose:
         total = sum(p["bytes"] for p in manifest["packs"])
         print("wrote %d pack(s), %.1f MB of payload, %d images (%.0fs)"
               % (len(manifest["packs"]), total / 1e6, written, time.time() - t0))
+        if dropped:
+            print("dropped: %s" % ", ".join("%s=%d" % kv for kv in sorted(dropped.items())))
     return manifest
 
 
@@ -179,9 +186,11 @@ def _fetch_part(part, *, width, distance, effort, prefix_bytes, encoder, cap, wo
             for i, row in enumerate(part)
         }
         for fut in cf.as_completed(futures):
-            key, payload, _how = fut.result()
+            key, payload, how = fut.result()
             if payload is not None:
                 out[futures[fut]] = (key, payload)
+            else:
+                DROPPED[how] = DROPPED.get(how, 0) + 1
     return [out[i] for i in sorted(out)]
 
 
