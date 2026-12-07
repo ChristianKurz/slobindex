@@ -265,8 +265,7 @@ def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
     from PIL import Image, ImageDraw
 
     cell_w, cell_h, label_h = 330, 260, 18
-    columns = [("orig", "original"),
-               ("jpeg", "JPEG q%d, %dpx" % (jpeg_quality, table_width(table)))]
+    columns = [("orig", "original"), ("jpeg", "JPEG q%d" % jpeg_quality)]
     columns += [(str(b), "%d B prefix" % b) for b in budgets]
 
     def cell_path(n, width, name, key):
@@ -290,7 +289,13 @@ def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
         # a failure; keep only the budgets that at least one image actually reached
         usable = [b for b in budgets
                   if any(os.path.exists(cell_path(n, width, name, str(b))) for n in rows)]
-        columns = columns[:2] + [(str(b), "%d B prefix" % b) for b in usable]
+        # label every cell with its own score as well as its budget, so the sheet explains
+        # itself without a separate table
+        jpeg_score = cell_score(table, width, jpeg_quality)
+        columns = [("orig", "original"),
+                   ("jpeg", "%dpx JPEG q%d%s" % (width, jpeg_quality,
+                                                 " · %.0f" % jpeg_score if jpeg_score else ""))]
+        columns += [(str(b), _budget_label(b, cell)) for b in usable]
         sheet = Image.new("RGB", (cell_w * len(columns), (cell_h + label_h) * len(rows)),
                           "white")
         draw = ImageDraw.Draw(sheet)
@@ -308,6 +313,19 @@ def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
         sheet.save(os.path.join(emit_dir, "sheet-w%d-%s.png" % (width, name)), "PNG")
         made += 1
     print("\n%d contact sheet(s) in %s" % (made, emit_dir))
+
+
+def _budget_label(budget, cell):
+    got = cell["scores"].get(budget) or []
+    mean = sum(got) / len(got) if got else None
+    return "%d B · %.0f" % (budget, mean) if mean is not None else "%d B" % budget
+
+
+def cell_score(table, width, jpeg_quality):
+    """Mean score of the JPEG cell at this width, for labelling."""
+    cell = table.get((width, "jpeg%d" % jpeg_quality))
+    got = (cell["scores"].get(0) or []) if cell else []
+    return sum(got) / len(got) if got else None
 
 
 def table_width(table):
