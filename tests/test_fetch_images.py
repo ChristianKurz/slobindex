@@ -92,3 +92,14 @@ def test_shrink_url_of_a_plain_original_keeps_the_source_extension(name, expect_
 def test_size_of_reads_the_width_segment():
     assert size_of(THUMB) == 960
     assert size_of(PLAIN) == 0
+
+
+@pytest.mark.parametrize("want,served", [(330, 330), (500, 500), (640, 960), (800, 960),
+                                         (900, 960), (1000, 1920), (2000, 1920)])
+def test_a_width_between_ladder_steps_is_fetched_from_the_next_step_up(want, served):
+    """640/720/800 are not served — measured, HTTP 400 — so the picture has to be downscaled
+    locally from the next step up. That is also what the store would do, so supporting an
+    arbitrary encode width costs nothing."""
+    from slobindex.fetch_images import source_width
+
+    assert source_width(want) == served

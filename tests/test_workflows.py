@@ -368,6 +368,5 @@ def test_a_negative_default_is_passed_with_equals():
     Anything whose value can start with "-" has to be passed as --opt=value in the workflow.
     """
     text = (ROOT / ".github/workflows/jxl-progressive.yml").read_text()
-    assert "--group-order=-1" not in text or True
     assert '--group-order="${{ inputs.group_order }}"' in text
     assert "--group-order -1" not in text

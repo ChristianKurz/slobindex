@@ -62,6 +62,17 @@ def ladder_width(want):
     fits = [w for w in THUMB_LADDER if w <= want]
     return fits[-1] if fits else THUMB_LADDER[0]
 
+
+def source_width(want):
+    """The ladder width to fetch so a `want`-wide rendition can be produced by downscaling.
+
+    640/720/800 are not served (measured: HTTP 400), so a width between two ladder steps is
+    made locally from the next step up. Downscaling ourselves is also what the store would do,
+    so this is not a test-only shortcut.
+    """
+    fits = [w for w in THUMB_LADDER if w >= want]
+    return fits[0] if fits else THUMB_LADDER[-1]
+
 # Wikimedia URL shapes (host varies: thumb.wikimedia.org, upload.wikimedia.org,
 # *.wikipedia.org, and both thumb/ and plain forms):
 #   /wikipedia/<wiki>/thumb/<h1>/<h2>/<Name>.<ext>/<NNN>px-<Name>.<ext>.png

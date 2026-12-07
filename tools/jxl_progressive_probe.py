@@ -187,15 +187,23 @@ def main():
     rows_done = 0
     for n, url in enumerate(urls, 1):
         for width in widths:
-            src_file = fetch(jxl_prefix_at(url, width), a.cache)
+            # 640/720/800 are not served (HTTP 400), so a target between ladder steps is fetched
+            # one step up and downscaled — which is what the store would do anyway
+            from slobindex.fetch_images import source_width
+
+            fetch_w = source_width(width)
+            src_file = fetch(jxl_prefix_at(url, fetch_w), a.cache)
             if src_file is None:
                 continue
             try:
                 im = Image.open(src_file).convert("RGB")
             except Exception:
                 continue
-            if im.width < width * 0.9:
-                continue
+            if im.width < width:
+                continue                      # the host would not give us that many pixels
+            if im.width > width:
+                im = im.resize((width, max(1, round(width * im.height / im.width))),
+                               Image.LANCZOS)
             png = os.path.join(work, "i%d-w%d.png" % (n, width))
             im.save(png, "PNG")
             ref330 = (im if im.width == DISPLAY
