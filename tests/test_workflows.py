@@ -248,23 +248,32 @@ def test_every_action_runs_on_a_supported_node():
         assert "node20" not in using, "%s runs on %s; bump it" % (spec, using)
 
 
-def test_shard_size_keeps_a_language_inside_one_wave():
-    """Jobs beyond the concurrency limit queue, so wall clock is (waves x shard time).
+def test_the_shard_plan_fills_the_concurrency_window_once():
+    """Wall clock is (waves x shard time), so the plan should use the whole window, not half.
 
-    `ARTICLES_PER_JOB` was 250k, sized for the old 45 art/s build; after the parse-once fix
-    (~290 art/s) that made 21 shards for de and ~48 for en — three or more waves, and 201 GB
-    of artifact downloads. The constant is the lever, not the sharding strategy.
+    At a fixed 600k articles per job, de needed 9 of 20 slots and its largest shard took 115
+    minutes where 67 had sufficed at 250k. The planner now sizes per language; volumes are
+    indivisible, so the count is a step function and lands at or below the window.
     """
-    import re
+    from slobindex.build.fetch_slobs import plan_shards
 
-    doc = _load(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-corpus.yml"))
-    run = [s for s in doc["jobs"]["plan"]["steps"] if s.get("id") == "m"][0]["run"]
-    per_job = int(re.search(r"ARTICLES_PER_JOB\s*=\s*([0-9_]+)", run).group(1).replace("_", ""))
-    assert per_job >= 500_000, "a 6-hour job at ~290 art/s fits far more than %d" % per_job
-    CONCURRENT = 20                     # the free-plan limit the workflow documents
-    for name, articles in (("de", 5_147_202), ("en", 11_800_000)):
-        shards = -(-articles // per_job)
-        assert shards <= CONCURRENT, "%s needs %d shards: more than one wave" % (name, shards)
+    concurrency = 20
+    for name, volumes in (("de", {1: 1_800_000, 2: 2_200_000, 3: 1_100_000}),
+                          ("en", dict.fromkeys(range(1, 8), 1700000))):
+        rows, per_job = plan_shards(volumes, concurrency=concurrency)
+        assert len(rows) <= concurrency, "%s needs %d shards" % (name, len(rows))
+        assert per_job >= 250_000, "a shard below 250k is all startup"
+        # every volume's shards are equal, so the largest shard is the per-job size
+        for vol, n in volumes.items():
+            shards = sum(1 for r in rows if r["vol"] == vol)
+            assert -(-n // shards) <= per_job * 1.01
+
+
+def test_the_workflow_uses_the_planner():
+    """The plan step must call plan_shards, not carry its own copy of the arithmetic."""
+    text = (ROOT / ".github/workflows/build-corpus.yml").read_text()
+    assert "plan_shards(" in text
+    assert "ARTICLES_PER_JOB" not in text
 
 
 def test_the_image_measurement_lives_in_a_lintable_file():

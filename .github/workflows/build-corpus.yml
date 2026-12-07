@@ -84,7 +84,8 @@ jobs:
           set -euo pipefail
           uv run python - <<'PY' > "$GITHUB_OUTPUT"
           import json, os, re, sys, urllib.request
-          from slobindex.build.fetch_slobs import dir_url, list_files, remote_size, REFS_PER_BYTE
+          from slobindex.build.fetch_slobs import (dir_url, list_files, plan_shards,
+                                                    remote_size, REFS_PER_BYTE)
 
           lang_in = os.environ.get("LANG_IN", "both")
           dump = os.environ.get("DUMP", "20261101")
@@ -93,12 +94,20 @@ jobs:
           # i.e. 622k articles in 36 min) against a 6-hour job limit — not from the old
           # 45 art/s, which is where 250k came from and why de needed 21 shards.
           #
-          # The number that matters is SHARDS, not job speed: jobs beyond the concurrency
-          # limit queue in waves, so wall clock is (waves x shard time). At 600k:
-          #   de   5.1 M ->  9 shards, one wave (33 min)
-          #   en  ~11.8 M -> 20 shards, one wave (34 min), and 84 GB of artifact transfer
-          #                   instead of 201 GB at 48 shards.
-          ARTICLES_PER_JOB = 600_000
+          # The number that matters is SHARDS. Jobs beyond the concurrency limit queue in
+          # waves, so wall clock is (waves x shard time); but a *fixed* size under-fills the
+          # window for the smaller language. Measured: at 600k, de needs 9 shards, so the
+          # largest job took 115 min where 67 min was enough at 250k — we simply left 11 runner
+          # slots idle.
+          #
+          # So size the shard per LANGUAGE to fill the 20-slot window once:
+          #   de  5.1 M -> ~258k each, 20 shards
+          #   en ~11.8 M -> ~590k each, 20 shards
+          # Both finish in one wave. The cost is artifact transfer (each shard downloads its
+          # volume: 20 x 4.2 GB for de instead of 9 x 4.2 GB), which is free and parallel, and
+          # buys roughly half the wall clock.
+          CONCURRENCY = 20
+          MIN_PER_JOB = 250_000        # below this a shard is all startup and no work
           langs = ["de", "en"] if lang_in == "both" else [lang_in]
           rows = []
           for lang in langs:
@@ -108,16 +117,20 @@ jobs:
               if vols_in:
                   want = {v.strip().zfill(2) for v in vols_in.split(",")}
                   vols = [v for v in vols if v.zfill(2) in want]
+              sizes = {}
               for v in vols:
                   f = "%swiki%s-vol-%s.slob" % (lang, dump, v)
                   try:
-                      n = int(remote_size(base + f)[0] * REFS_PER_BYTE)
+                      sizes[v] = int(remote_size(base + f)[0] * REFS_PER_BYTE)
                   except Exception as e:
                       print("  %s: %s (assuming 1M)" % (f, e), file=sys.stderr)
-                      n = 1_000_000
-                  shards = max(1, -(-n // ARTICLES_PER_JOB))
-                  for k in range(shards):
-                      rows.append({"lang": lang, "vol": v, "shard": k + 1, "shards": shards})
+                      sizes[v] = 1_000_000
+              planned, per_job = plan_shards(sizes, concurrency=CONCURRENCY,
+                                             min_per_job=MIN_PER_JOB)
+              print("  %s: %d volume(s) -> %d shard(s), %dk articles each"
+                    % (lang, len(sizes), len(planned), per_job // 1000), file=sys.stderr)
+              for row in planned:
+                  rows.append({"lang": lang, **row})
           print("matrix=" + json.dumps({"include": rows}))
           vols_out = {}
           for r in rows:

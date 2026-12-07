@@ -33,6 +33,31 @@ class Links(HTMLParser):
                     self.hrefs.append(v)
 
 
+def plan_shards(volumes, concurrency=20, min_per_job=250_000):
+    """Shard sizes for one language: fill the concurrency window once, never overshoot it.
+
+    Wall clock is (waves x shard time), and a shard's time is proportional to its articles, so
+    the fastest one-wave plan splits the language into `concurrency` roughly equal shards. A
+    fixed articles-per-job cannot do that — at 600k, de used 9 of 20 slots and its largest shard
+    took 115 min where 67 min had sufficed at 250k.
+
+    `volumes` maps volume -> estimated articles. Volumes are indivisible, so rounding can push
+    the count above the window; the per-job size is grown until the total fits.
+    """
+    if not volumes:
+        return [], min_per_job
+    total = sum(volumes.values())
+    per_job = max(min_per_job, -(-total // concurrency))
+    while sum(max(1, -(-n // per_job)) for n in volumes.values()) > concurrency:
+        per_job = int(per_job * 1.05) + 1
+    rows = []
+    for vol in sorted(volumes):
+        shards = max(1, -(-volumes[vol] // per_job))
+        for i in range(shards):
+            rows.append({"vol": vol, "shard": i + 1, "shards": shards})
+    return rows, per_job
+
+
 def dir_url(lang, dump):
     return "%s/%swiki/%swiki%s-vol-slob/" % (MIRROR, lang, lang, dump)
 
