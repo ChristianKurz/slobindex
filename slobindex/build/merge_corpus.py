@@ -335,10 +335,11 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
             tcon.close()
         if verbose:
             st = stats[lang]
-            print("%s: %d articles, %d docs, %d edges, %.1f MB zstd (%d parts), "
+            print("%s: %d articles, %d docs, %d edges, %.1f MB zstd (%d parts, %0.f B/article), "
                   "index %.1f MB + text %.1f MB, vacuum reclaimed %.1f MB"
                   % (lang, st["articles"], st["docs"], st["edges"],
-                     st["zst_bytes"] / 1e6, len(files), st["index_mb"], st["text_mb"],
+                     st["zst_bytes"] / 1e6, len(files), st["zst_bytes"] / max(st["articles"], 1),
+                     st["index_mb"], st["text_mb"],
                      st["vacuum_saved_mb"]), flush=True)
         con.close()
     return stats
