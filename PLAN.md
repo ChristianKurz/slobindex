@@ -342,6 +342,37 @@ The tools stay (`tools/jxl_prefix.py`, `tools/jxl_progressive_probe.py`) because
 question in one dispatch if anything changes (e.g. jxl-rs gaining partial decoding that Blink
 paints, which would make the prefix render *without* our decoder).
 
+### Shipping: packs with byte ranges, not one artifact and not (necessarily) an object store
+
+Selection is a sorted stream — every image in the corpus ranked by pageview × position decay — so
+the budget is a cut point, and the two knobs the reader gets are **which image** (the order) and
+**how much of it** (a prefix length).
+
+**The quality knob is free, because the file is progressive.** Measured on 960 px d12 files
+(11.5 KB complete, score 83): an 8 KB prefix scores ~44, the complete file 83. So one file per
+image answers "low quality now, full quality when you look" without storing a second rendition.
+Two tiers are still worth considering — 330 px d4 (8 KB) for the long tail, 960 px d12 for the
+head — because the tail is most of the images and least of the reads.
+
+**What the container should be.** One file per tier (`images-de-00.pack`, `-01`, …), each ~1 GB:
+a fixed-size index at the front (key hash 8 B + offset 5 B + length 2 B + flags 1 B = 16 B, so
+986k images = 15.8 MB) and the JXL payloads behind it, each stored contiguously. The reader
+fetches the index once, then **one HTTP range request per image** — the layout an object store
+would give, without a service in the path. `slobindex.probe_artifact.RangeFile` already does
+exactly this against a zip; the same idea over a flat pack is simpler.
+
+An object store is better in one respect only: per-object CDN caching and no index file. At
+11 KB objects the request cost is trivial either way (1M GETs ≈ $0.36 on S3, free egress on R2;
+storage ~$0.17/month for 11 GB), so it is not a cost argument. It costs us the properties the
+corpus already relies on — one file, verifiable by one sha256, mirrorable and archivable — and
+adds credentials, a bucket and a lifecycle to keep. So: packs plus ranges for the shipped
+product; mirroring those packs to an object store later is a distribution choice, not a design
+change.
+
+**Volume.** All images, ranked, is the right input: 986k keys already carry 94 % of read demand,
+and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since
+the order does not change.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
