@@ -466,3 +466,74 @@ def test_compress_ships_the_index_only(tmp_path, two_parts):
     d = zstd.ZstdDecompressor()
     with open(z, "rb") as f, d.stream_reader(f) as r:
         assert len(r.read()) == index_before
+
+
+def _replace_dictionary(path, seed):
+    """Recompress a part's segments with a *different* dictionary and store that one.
+
+    This is what really happens between volume jobs: each trains its own zstd dictionary from
+    its own first slob, so parts of one language do not share a dictionary even though they
+    carry the same `wiki:<lang>` row. A tiny fixture part trains no dictionary at all, which is
+    why the helper has to be able to introduce one.
+    """
+    import zstandard as zstd
+
+    con = sqlite3.connect(path)
+    try:
+        row = con.execute("SELECT data FROM dict WHERE name LIKE 'wiki:%'").fetchone()
+        old = zstd.ZstdCompressionDict(row[0]) if row else None
+        dec = zstd.ZstdDecompressor(dict_data=old) if old else zstd.ZstdDecompressor()
+        new = zstd.train_dictionary(16 * 1024, [("seed %d sample %d " % (seed, i)).encode()
+                                                * 40 for i in range(200)])
+        enc = zstd.ZstdCompressor(level=12, dict_data=new)
+        rows = con.execute("SELECT seg, data FROM md_seg").fetchall()
+        con.execute("DELETE FROM md_seg")
+        for seg, data in rows:
+            con.execute("INSERT INTO md_seg(seg, data) VALUES (?, ?)",
+                        (seg, enc.compress(dec.decompress(data, max_output_size=1 << 24))))
+        con.execute("CREATE TABLE IF NOT EXISTS dict(name TEXT PRIMARY KEY, lang TEXT,"
+                    " data BLOB)")
+        con.execute("INSERT OR REPLACE INTO dict VALUES(?,?,?)",
+                    ("wiki:de", "de", new.as_bytes()))
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_parts_with_different_dictionaries_still_merge_into_readable_text(two_parts, tmp_path):
+    """Merge #4 died on `ZstdError: Dictionary mismatch` after 40 minutes of copying.
+
+    Three volume jobs had produced three different 112,640-byte dictionaries under one name,
+    so a single dictionary in the merged file could only decode one volume's segments. The
+    others would have been silently unreadable, and the merge would have looked healthy.
+    """
+    from slobindex import segments
+
+    # part 1 needs a dictionary too: the merged schema is taken from the first part, and a
+    # real part always carries one
+    _replace_dictionary(two_parts[0], seed=1)
+    _replace_dictionary(two_parts[1], seed=7)      # vol02 now speaks a different dictionary
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+
+    con = core.open_corpus(str(out / "corpus-de.db"))
+    try:
+        text = {k: segments.read_by_key(con, k) for k in ("Katze", "Tiger")}
+    finally:
+        con.close()
+    assert "Hauskatze" in text["Katze"], "the first part's text must survive"
+    assert "Tiger" in text["Tiger"], "the recompressed part's text must survive too"
+
+
+def test_the_merged_corpus_carries_exactly_one_dictionary(two_parts, tmp_path):
+    _replace_dictionary(two_parts[0], seed=1)
+    _replace_dictionary(two_parts[1], seed=9)
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+    # the dictionary travels with the segments it decodes, so it lives in the text file
+    con = sqlite3.connect(str(out / "corpus-de-text.db"))
+    try:
+        names = [r[0] for r in con.execute("SELECT name FROM dict")]
+    finally:
+        con.close()
+    assert len(names) == 1, names

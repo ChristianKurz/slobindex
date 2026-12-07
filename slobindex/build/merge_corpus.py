@@ -20,7 +20,10 @@ import sqlite3
 import subprocess
 import sys
 
+import zstandard as zstd
+
 from .. import segments  # needs zstandard; imported here so a missing dependency
+from ..build.markup import ZSTD_LEVEL
 from ..errors import BuildError  # fails at startup rather than mid-merge
 from ..schema import (
     ARTICLES_SEL,
@@ -97,6 +100,20 @@ def _check_shard_set(files):
                 "corpus" % (vol, missing, total))
 
 
+def _part_dictionary(con, schema: str):
+    """A part's zstd dictionary (bytes), or None when it compressed without one."""
+    try:
+        row = con.execute("SELECT data FROM %s.dict WHERE name LIKE 'wiki:%%' LIMIT 1"
+                          % schema).fetchone()
+    except sqlite3.Error:
+        return None
+    return zstd.ZstdCompressionDict(row[0]) if row else None
+
+
+def _dict_bytes(d) -> bytes:
+    return d.as_bytes() if d is not None else b""
+
+
 def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     """Concatenate the volume corpora per language. Returns {lang: stats}."""
     os.makedirs(out_dir, exist_ok=True)
@@ -110,6 +127,9 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     for lang, files in sorted(groups.items()):
         _check_shard_set(files)
         expected_segments = 0
+        target_dict = None       # the dictionary the merged file will carry
+        differing = 0            # parts whose dictionary had to be recompressed
+        merge_threads = min(4, os.cpu_count() or 1)
         out = os.path.join(out_dir, "corpus-%s.db" % lang)
         con = sqlite3.connect(out)
         con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;")
@@ -164,8 +184,29 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                 "SELECT count(*) FROM w.md_seg").fetchone()[0]
             shift = con.execute(
                 "SELECT coalesce(max(seg), -1) + 1 FROM md_seg").fetchone()[0]
-            con.execute("INSERT INTO md_seg(seg, data) SELECT seg+?, data FROM w.md_seg",
-                        (shift,))
+            # Each volume job trains its own zstd dictionary, so a part's segments can only
+            # be decompressed with *that part's* dictionary. Copying the blobs and keeping
+            # one dictionary in the merged file would decode garbage for every other volume
+            # (measured: three parts, three different 112,640-byte dicts, one name) — the
+            # merge would look healthy and the text would be silently wrong. Recompress into
+            # the dictionary that the merged file will carry: the first part's.
+            part_dict = _part_dictionary(con, "w")
+            if target_dict is None:
+                target_dict = part_dict
+            elif _dict_bytes(part_dict) != _dict_bytes(target_dict):
+                differing += 1
+            src = zstd.ZstdDecompressor(dict_data=part_dict) if part_dict \
+                else zstd.ZstdDecompressor()
+            dst = zstd.ZstdCompressor(level=ZSTD_LEVEL, dict_data=target_dict,
+                                      threads=merge_threads) if target_dict \
+                else zstd.ZstdCompressor(level=ZSTD_LEVEL, threads=merge_threads)
+            for seg, data in con.execute("SELECT seg, data FROM w.md_seg"):
+                plain = src.decompress(data, max_output_size=64 << 20)
+                con.execute("INSERT INTO md_seg(seg, data) VALUES (?, ?)",
+                            (seg + shift, dst.compress(plain)))
+            if verbose:
+                print("%s: part %s recompressed into the merged dictionary"
+                      % (os.path.basename(f), os.path.basename(f)), flush=True)
             con.execute(
                 "INSERT OR IGNORE INTO articles(%s)"
                 " SELECT key,slug,lang,vol,bin,item,seg+?,off,len,html_bytes,md_bytes,pop"
