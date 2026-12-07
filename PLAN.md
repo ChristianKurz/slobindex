@@ -330,6 +330,31 @@ into it is 7.2 % overhead with 0.12 s to append 2 000 rows. Splitting the cache 
 `ATTACH` limit and per-file overhead to buy nothing — the thing that benefits from splitting is
 the shipped, read-only data.
 
+### The tier ladder: ten 4 GB packs cover 85 % of image demand
+
+A 4 GB pack holds 524k images at 8 KB each. Since position decay sums equally across an article's
+images, the share of image *demand* a prefix of the ranked stream covers equals the share of
+pageviews of the articles those images belong to — computed from the real 6.26 M-title pageview
+file, not modelled:
+
+| packs | shipped | images | ~articles | share of views |
+|---|---|---|---|---|
+| 1 | 4 GB | 0.52 M | 37k | **52 %** |
+| 2 | 8 GB | 1.05 M | 75k | 63 % |
+| 3 | 12 GB | 1.57 M | 112k | 69 % |
+| 5 | 20 GB | 2.62 M | 187k | 77 % |
+| 8 | 32 GB | 4.19 M | 300k | 83 % |
+| **10** | **40 GB** | **5.24 M** | 374k | **85 %** |
+
+Two properties make this a good shape: the **first pack is already half the demand**, and **ten is
+exactly the `ATTACH` ceiling**, so ten packs is the largest set a viewer can open in one
+connection — a coincidence worth using rather than a limit to work around.
+
+Caveats: image *sharing* (flags, portraits, icons) means 5.24 M distinct keys cover more articles
+than 5.24 M / 14, so 85 % is a floor and ~88 % is realistic; the 14-images-per-article figure comes
+from a 1,600-article slice. For scale, 40 GB is 4.5x the text corpus, and all 51 M images would
+still be ~390 GB — which is why the ladder ends at 85 % and the tail is fetch-on-demand.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
