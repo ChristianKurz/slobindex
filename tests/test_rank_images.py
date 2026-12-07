@@ -97,15 +97,15 @@ def test_the_order_is_total_and_reproducible(tmp_path):
     published packs. Sorting by (score, key) makes the order total, so the same corpus always
     produces the same list.
     """
-    shared_rows = [
-        ("Bauhaus", "v", 1, 1, "![a](%s)" % (IMG % ("a", "aa", "Same.jpg"),)),
-        ("Winzling", "v", 1, 2, "![b](%s)" % (IMG % ("b", "bb", "Same.jpg"),)),
-    ]
-    corpus = _corpus(tmp_path, shared_rows)
+    tied = [("Bauhaus", "v", 1, 1, "![a](%s)" % (IMG % ("a", "aa", "Zebra.jpg"),)),
+            ("Winzling", "v", 1, 2, "![b](%s)" % (IMG % ("b", "bb", "Alpha.jpg"),))]
+    corpus = _corpus(tmp_path, tied)
     views = _views(tmp_path, [("Bauhaus", 100), ("Winzling", 100)])   # identical scores
 
     first = rank(corpus, views)
     second = rank(corpus, views)
-    assert [r[4] for r in first] == [r[4] for r in second]
-    assert [r[0] for r in first] == sorted((r[0] for r in first), reverse=True)
-    assert len(first) == 1, "one key, one entry"
+    assert [r[4] for r in first] == [r[4] for r in second], "same corpus, same order"
+    assert len(first) == 2
+    assert first[0][0] == first[1][0], "the scores really are tied"
+    # the tie is broken by key, so Alpha comes before Zebra regardless of input order
+    assert first[0][4].endswith("Alpha.jpg") and first[1][4].endswith("Zebra.jpg")
