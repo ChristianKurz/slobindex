@@ -330,6 +330,40 @@ into it is 7.2 % overhead with 0.12 s to append 2 000 rows. Splitting the cache 
 `ATTACH` limit and per-file overhead to buy nothing — the thing that benefits from splitting is
 the shipped, read-only data.
 
+### Ranking: two objectives, and they are not the same order
+
+"Most viewed images" and "most articles get their first image" are different objectives, and a
+single score cannot serve both. A popular article with fourteen images and a quiet one with a
+single lead tie at any position-weighted score, and a pure score order spends the budget on the
+popular article's body shots while the quiet article gets nothing.
+
+So there are two orderings, both in `rank_images.py`:
+
+- **`lead-first`** walks articles in view order and takes each one's *first* image before any
+  article's second. This is the "every article anyone reads has its lead illustration" objective,
+  and it is cheap: one image per article, so 4 GB covers ~500k articles.
+- **`score`** sorts by demand and fills the remaining budget with whatever scores highest — the
+  right pass *after* the leads are in, because the marginal lead of an unread article is worth
+  less than a body image of an article everyone opens.
+
+Three modelling choices matter more than the ordering itself:
+
+1. **Shared images: sum, not max.** A flag or a portrait used by 10,000 articles serves all of
+   their views; scoring it by its best single article (what the first version did) understates
+   exactly the pictures a reader meets most often. `--aggregate sum` now counts them, with the
+   per-article position decay so the same article cannot inflate a picture by repetition.
+2. **Position decay should be steep, and measured.** 1/(1+k) gives the twelfth image 8 % of the
+   lead. Real read depth is far shallower, so `--curve depth` exists as the pessimistic shape;
+   the two must be compared on the metric, not argued about.
+3. **Value per byte, not per image.** The budget is bytes: a 2 KB icon and a 40 KB photograph at
+   the same score are not equally worth shipping, and the icon is twenty times cheaper per
+   impression. Not implemented yet — sizes are only known after a fetch pass.
+
+The deciding measurement is cheap and does not need the corpus to be built: run the ranking over
+the merged corpus and print, for 4 / 20 / 40 GB, both `coverage()` numbers — share of image demand
+and share of article views whose lead image is shipped. Four orderings (score/max, score/sum,
+lead-first/max, lead-first/sum) × both curves is a table, not an opinion.
+
 ### The tier ladder: ten 4 GB packs cover 85 % of image demand
 
 A 4 GB pack holds 524k images at 8 KB each. Since position decay sums equally across an article's

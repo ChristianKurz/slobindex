@@ -6,7 +6,7 @@ second image of the same article, which must beat the lead image of an unread on
 
 import pytest
 
-from slobindex.build.rank_images import decay, estimate_bytes, load_views, rank
+from slobindex.build.rank_images import coverage, decay, estimate_bytes, load_views, rank
 from tests.fixtures import make_split_index
 
 IMG = "https://upload.wikimedia.org/wikipedia/commons/%s/%s/%s"
@@ -127,3 +127,59 @@ def test_the_segment_cache_holds_one_segment_not_all_of_them(tmp_path):
     src = inspect.getsource(rank_images.article_images)
     assert "cache[seg]" not in src and "cache.get(seg)" not in src, src
     assert "seg_now" in src
+
+
+def _two_articles(rows=None):
+    """A popular article with many images and a quiet one with a single lead."""
+    return rows or [
+        ("Vielgelesen", "v", 1, 1,
+         "\n".join("![b%d](%s)" % (i, IMG % ("a", "%02d" % i, "Body%d.jpg" % i))
+                   for i in range(6))),
+        ("Wenig", "v", 1, 2, "![lead](%s)" % (IMG % ("b", "bb", "Quiet.jpg"),)),
+    ]
+
+
+def test_lead_first_gives_quiet_articles_their_first_image(tmp_path):
+    """The two objectives differ: demand coverage and article coverage.
+
+    Sorting purely by score spends the whole budget on the popular article's body images; a
+    reader of the quiet article gets nothing. `lead-first` walks articles in view order and takes
+    each one's first image before any article's second, which covers far more articles for the
+    same bytes — that is the "most articles get their first image" objective.
+    """
+    views = _views(tmp_path, [("Vielgelesen", 10_000), ("Wenig", 500)])
+    corpus = _corpus(tmp_path, _two_articles())
+
+    by_score = rank(corpus, views, strategy="score")
+    by_lead = rank(corpus, views, strategy="lead-first")
+    assert by_score[0][1] == 10_000 and by_score[1][1] == 10_000
+
+    # with room for two images the score order takes two body images of the popular article
+    assert [r[2] for r in by_score[:2]] == [0, 1]
+    cheap = coverage(by_score, views, 2 * 8192)
+    better = coverage(by_lead, views, 2 * 8192)
+    assert better[1] > cheap[1], "lead-first must cover more articles"
+
+    # and the quiet article's only image is in the lead-first order before the popular body ones
+    keys = [r[4] for r in by_lead]
+    assert keys.index("commons/b/bb/Quiet.jpg") < keys.index("commons/a/01/Body1.jpg")
+
+
+def test_sum_aggregation_counts_every_article_that_uses_an_image(tmp_path):
+    """A flag on 10,000 articles is worth 10,000 articles, not the best one of them.
+
+    `max` (the original) scored a shared image by its most-viewed article, which understates
+    exactly the pictures that a reader meets most often.
+    """
+    shared = IMG % ("s", "ss", "Shared.jpg")
+    rows = [("Popular", "v", 1, 1, "![x](%s)" % shared),
+            ("Mittel", "v", 1, 2, "![y](%s)" % shared),
+            ("Leise", "v", 1, 3, "![z](%s)" % shared)]
+    corpus = _corpus(tmp_path, rows)
+    views = _views(tmp_path, [("Popular", 900), ("Mittel", 300), ("Leise", 30)])
+
+    top = rank(corpus, views, aggregate="max")[0]
+    summed = rank(corpus, views, aggregate="sum")[0]
+    assert top[0] == pytest.approx(900.0), "max keeps the best article's score"
+    assert summed[0] == pytest.approx(1230.0), "sum adds all three"
+    assert top[4] == summed[4], "same image either way"
