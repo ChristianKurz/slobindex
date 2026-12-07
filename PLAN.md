@@ -194,6 +194,37 @@ So: **~19 % of articles get their lead image — and that is 94 % of what people
 read.** Without the recompression step the same 8 GB covers 4.4 %, which is the argument for
 doing it.
 
+### Merge #6 succeeded, and cost 5 GB of compression (measured)
+
+First merge that produced a correct corpus: **5,147,202 articles == docs, 32,104,829 edges**
+(identical to the last good build), all three fixes in place. The duplicate count is an
+independent check: 38,095 rows dropped across parts, which is exactly the volume overlap
+measured earlier (38,095 of 5,185,297).
+
+It is also **5 GB larger than it should be**, and the parts say so:
+
+| | raw markdown | md_seg | ratio |
+|---|---|---|---|
+| one part (621,712 articles) | 3.86 GB | 772 MB | **0.200** |
+| merged (5,147,202 articles) | ~31.6 GB | 14.4 GB | **0.456** |
+
+Cause: `build_corpus` trains a zstd dictionary per *job*, from that job's first slob, so the
+three volume jobs produced three dictionaries. Merge recompresses every part into one of them
+(the first part's), and vol01's dictionary fits vol02/vol03 text poorly — 2.3x worse, ~5 GB.
+
+Two ways out, in order of preference:
+
+1. **One dictionary per language, trained in the build.** Then merge copies blobs verbatim:
+   no recompression (the merge got slower by exactly this step), no loss, better ratio.
+   Needs `--dict FILE` in `build_corpus` plus a job that trains it once — which needs one
+   volume downloaded before the volume jobs start.
+2. **A `dict` column on `md_seg`** (schema v5): each part keeps its own dictionary, the text
+   file carries all of them (330 KB total), and the reader picks per segment. More invasive,
+   but it removes recompression entirely and would also make the merge faster.
+
+Either is worth doing before the next full build; the current 20.8 GB artifact is correct but
+fat. Recorded here rather than fixed in a hurry at the end of a long session.
+
 ### Resolution beats quality-per-pixel (measured)
 
 Scored with **SSIMULACRA2** (the metric the JPEG XL authors use: 0-100, ~90 reads as visually
