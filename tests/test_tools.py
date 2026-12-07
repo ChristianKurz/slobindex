@@ -260,7 +260,7 @@ def test_summary_compares_at_matched_sizes(tmp_path):
     text = md.read_text()
     assert "| 330 px | 2000 B | 3 | 10 | 12 (n=2) | -2 (n=2) |" in text
     assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-d4.png?1)" in text
-    assert "Complete files at each distance" in text
+    assert "One complete file, against a JPEG of the same size" in text
 
 
 def test_the_json_report_is_serialisable(tmp_path, monkeypatch):

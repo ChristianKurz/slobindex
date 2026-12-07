@@ -345,10 +345,11 @@ def _contact_sheets(emit_dir, table, budgets, count, widths):
                 columns.append(("jpeg", b, "JPEG ~%dK%s%s"
                                 % (b // 1024, " q%.0f" % jq if jq is not None else "",
                                    " · %.0f" % jscore if jscore is not None else "")))
-                xscore = _mean(cell["scores"].get(str(b)))
-                columns.append(("jxl", b, "JXL %dK%s"
+                xs = cell["scores"].get(str(b)) or {}
+                columns.append(("jxl", b, "JXL %dK%s%s"
                                 % (b // 1024,
-                                   " · %.0f" % xscore if xscore is not None else "")))
+                                   " · %.0f" % _mean(xs) if xs else "",
+                                   " (n=%d)" % len(xs) if xs else "")))
             sheet = Image.new("RGB", (cell_w * len(columns),
                                       (cell_h + label_h) * len(rows)), "white")
             draw = ImageDraw.Draw(sheet)
@@ -361,7 +362,10 @@ def _contact_sheets(emit_dir, table, budgets, count, widths):
                             sheet.paste(im.convert("RGB").resize((cell_w, cell_h),
                                                                  Image.LANCZOS), (x, y))
                     else:
-                        draw.text((x + 8, y + cell_h // 2), "no image", fill="#999")
+                        # a gap means this image did not decode at this budget — not a
+                        # missing file — and the column mean is over the images that did
+                        draw.text((x + 8, y + cell_h // 2), "did not decode at %s" % label,
+                                  fill="#999")
                     draw.text((x + 8, y + cell_h + 3), label, fill="black")
             sheet.save(os.path.join(emit_dir, "sheet-%dpx-%s.png" % (width, name)), "PNG")
             made += 1
