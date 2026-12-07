@@ -330,6 +330,34 @@ into it is 7.2 % overhead with 0.12 s to append 2 000 rows. Splitting the cache 
 `ATTACH` limit and per-file overhead to buy nothing — the thing that benefits from splitting is
 the shipped, read-only data.
 
+### Where the popularity numbers come from, and what they do not say
+
+The score is `pageviews(article) x decay(position)`, and **no part of it counts an image**. The
+pageview dump counts requests for the *HTML page*, one row per wiki/title/access method; image
+files are served from `upload.wikimedia.org` and never appear in it. So in the model every image
+of an article counts once per article view, whether or not anyone scrolled to it.
+
+That is wrong in a known direction: browsers lazy-load, so on a long article most images are
+never requested at all. The decay curve is a stand-in for that — a guess about scroll depth, not a
+measurement. Within one article an image also counts once even if it appears twice, because
+ranking deduplicates a key at its first position.
+
+The measured alternative exists: **mediacounts** records the actual transfers of every file from
+`upload.wikimedia.org`, per day, keyed by the file path (the same shape `key_of()` already
+normalises). Its own README is explicit about what it does and does not mean:
+
+- counted: HTTP 200, and 206 where the range starts at `bytes=0-` — i.e. real transfers;
+- **not** counted: 304 Not Modified, so a reader whose browser cached the image is invisible;
+- counted although nobody saw it: Media Viewer prefetches whole sets of images;
+- not available at all: position. The file it counts is the same file wherever it is used.
+
+So the two sources answer different questions: mediacounts says *which pictures are actually
+fetched and how often* (global, no position), pageviews say *which article is read* (per title, no
+images). The improvement worth making is to join them: rank by measured transfers, keep position
+for the lead-versus-body decision, and — best of all — **fit the decay curve** instead of guessing
+it, by comparing, per position, the measured transfer count against article views on the same
+articles. One day of mediacounts is 2.39 GB, which is a CI job, not a phone download.
+
 ### Ranking: two objectives, and they are not the same order
 
 "Most viewed images" and "most articles get their first image" are different objectives, and a
