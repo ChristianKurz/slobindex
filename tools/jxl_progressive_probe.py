@@ -85,8 +85,9 @@ def supported(help_text, flags):
     return all(not (f.startswith("--") and f not in help_text) for f in flags)
 
 
-def encode(src, dst, distance, flags):
-    args = ["cjxl", "-d", str(distance), "-e", "3", *flags, src, dst]
+def encode(src, dst, flags):
+    """cjxl with the flags exactly as given: distance, effort and every experiment knob."""
+    args = ["cjxl", *flags, src, dst]
     done = subprocess.run(args, capture_output=True, timeout=300)
     return done.returncode == 0 and os.path.exists(dst)
 
@@ -128,12 +129,12 @@ def main():
     ap.add_argument("--limit", type=int, default=6)
     ap.add_argument("--distances", default="4",
                     help="cjxl -d targets to compare, comma separated (higher = smaller)")
-    ap.add_argument("--dc", default="0",
-                    help="--progressive_dc values to try, comma separated (0 = off). Separate "
-                         "DC frames put a very coarse image early in the stream.")
-    ap.add_argument("--group-order", default="-1",
-                    help="cjxl group order values to try (-1 = leave default). Order 1 stores "
-                         "the centre 256x256 groups first.")
+    ap.add_argument("--efforts", default="7",
+                    help="cjxl -e values, comma separated (7 is the default)")
+    ap.add_argument("--variants", default=None,
+                    help="explicit variants as name=flags, semicolon separated, e.g. "
+                         "'d10e7=-d 10 -e 7 -p; res2=-d 10 -e 7 -p --resampling=2'. "
+                         "Overrides --distances/--efforts.")
     ap.add_argument("--out", default="jxl-progressive.json")
     ap.add_argument("--cache", default="jxl-sample")
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
@@ -153,22 +154,22 @@ def main():
     help_text = cjxl_help()
     if "--progressive" not in help_text:
         raise SystemExit("this cjxl has no --progressive: a prefix cannot decode at all")
-    distances = [d.strip() for d in a.distances.split(",") if d.strip()]
-    dc_values = [x.strip() for x in a.dc.split(",") if x.strip()]
-    group_orders = [x.strip() for x in a.group_order.split(",") if x.strip()]
-    variants = []
-    for d in distances:
-        for dc in dc_values:
-            for go in group_orders:
-                flags = ["-p"]
-                name = variant_name(d)
-                if dc and dc != "0":
-                    flags += ["--progressive_dc", dc]
-                    name += "+dc%s" % dc
-                if go and go != "-1":
-                    flags += ["-g", go]
-                    name += "+g%s" % go
-                variants.append((name, tuple(flags), float(d)))
+    if a.variants:
+        variants = []
+        for chunk in a.variants.split(";"):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            name, _, flags = chunk.partition("=")
+            variants.append((name.strip(), tuple(flags.split())))
+    else:
+        distances = [d.strip() for d in a.distances.split(",") if d.strip()]
+        efforts = [e.strip() for e in a.efforts.split(",") if e.strip()]
+        variants = []
+        for d in distances:
+            for e in efforts:
+                name = "d%s" % d + ("" if e == "7" else "e%s" % e)
+                variants.append((name, ("-d", d, "-e", e, "-p")))
     print("progressive flags offered: %s"
           % ", ".join(f for f in ("--progressive", "--progressive_dc", "-g") if f in help_text))
     print("cjxl flags offered: %s"
@@ -240,9 +241,9 @@ def main():
                             a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png"
                             % (n, width, budget, q)), "PNG")
 
-            for name, flags, dist in variants:
+            for name, flags in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
-                if not encode(png, jxl_file, dist, flags):
+                if not encode(png, jxl_file, flags):
                     continue
                 data = open(jxl_file, "rb").read()
                 cell = table.setdefault((width, name), {"images": set(), "total": 0,
@@ -297,13 +298,13 @@ def main():
                 continue
             line = "  %4dpx %6d B  JPEG q%-3s %6.1f" % (
                 width, budget, "%.0f" % (sum(q.values()) / len(q)), _mean(j))
-            for name, _flags, _dist in variants:
+            for name, _flags in variants:
                 x = table.get((width, name), {}).get("scores", {}).get(str(budget), {})
                 paired = [j[k] - x[k] for k in x if k in j]
                 if paired:
                     line += "  | %-6s %6.1f (n=%d, JPEG-JXL %+.0f)" % (
                         name, _mean(x), len(x), sum(paired) / len(paired))
-            for name, _flags, _dist in variants:
+            for name, _flags in variants:
                 cell = table.get((width, name), {})
                 full = cell.get("scores", {}).get("full", {})
                 if full:

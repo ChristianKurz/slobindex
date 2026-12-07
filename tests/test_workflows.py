@@ -362,11 +362,13 @@ def test_one_dictionary_per_language_not_per_shard():
     assert "needs: [plan, dict]" in smoke.split("runs-on:")[0]
 
 
-def test_a_negative_default_is_passed_with_equals():
-    """`--group-order -1` is parsed as an option flag: argparse answers 'expected one argument'.
+def test_probe_options_are_passed_with_equals():
+    """A value that can start with '-' must be passed as --opt=value.
 
-    Anything whose value can start with "-" has to be passed as --opt=value in the workflow.
+    '--group-order -1' was parsed as a flag and argparse refused the run before any work
+    happened. The same shape applies to every option the probe grows.
     """
     text = (ROOT / ".github/workflows/jxl-progressive.yml").read_text()
-    assert '--group-order="${{ inputs.group_order }}"' in text
-    assert "--group-order -1" not in text
+    for opt in ("variants", "efforts", "distances", "widths", "limit"):
+        assert '--%s="${{ inputs.%s }}"' % (opt, opt) in text, opt
+        assert "--%s -" % opt not in text

@@ -295,15 +295,16 @@ def test_the_probe_keys_are_strings_everywhere(tmp_path):
         assert bad not in src, bad
 
 
-def test_no_two_tuple_unpacking_of_variants():
-    """variants are (name, flags, distance) since the distance sweep; unpacking two bit twice.
+def test_variants_are_unpacked_consistently():
+    """variants are (name, flags) — every loop must agree.
 
-    Both times it was a leftover loop in the console report that only ran in CI, after the
-    expensive part had finished.
+    Twice a leftover loop unpacked a different shape and died only in CI, after the expensive
+    part had finished. The shape is now one thing: a name and the cjxl flags it stands for.
     """
     src = (ROOT / "tools/jxl_progressive_probe.py").read_text()
-    assert "for name, _flags in variants" not in src
-    assert "for name, flags in variants" not in src
+    assert "in variants" in src
+    for bad in ("for name, flags, ", "for name, _flags, ", "for name, _flags, _dist in variants"):
+        assert bad not in src, bad
 
 
 def test_summary_prices_a_complete_file_against_a_matched_jpeg(tmp_path):

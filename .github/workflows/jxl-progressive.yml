@@ -20,12 +20,12 @@ on:
       distances:
         description: "cjxl -d targets, comma separated (higher = smaller file, earlier preview)"
         default: "2,4,6"
-      dc:
-        description: "--progressive_dc values (0 = off)"
-        default: "0"
-      group_order:
-        description: "cjxl -g group order values (-1 = default, 1 = centre first)"
-        default: "-1"
+      efforts:
+        description: "cjxl -e values (7 = default)"
+        default: "7"
+      variants:
+        description: "explicit name=cjxl flags, semicolon separated (overrides distances/efforts)"
+        default: ""
       widths:
         description: "source widths to try"
         default: "330,500,960"
@@ -83,11 +83,11 @@ jobs:
         run: |
           set -euo pipefail
           /opt/venv/bin/python tools/jxl_progressive_probe.py \
-            --limit "${{ inputs.limit }}" \
+            --limit="${{ inputs.limit }}" \
             --distances="${{ inputs.distances }}" \
             --widths="${{ inputs.widths }}" \
-            --dc="${{ inputs.dc }}" \
-            --group-order="${{ inputs.group_order }}" \
+            --efforts="${{ inputs.efforts }}" \
+            --variants="${{ inputs.variants }}" \
             --out jxl-progressive.json \
             --emit-dir jxl-visual \
             --summary-md summary.md \

@@ -382,6 +382,28 @@ the ranking is recomputed monthly while published tranches stay frozen. A "hot" 
 re-ships the current top-N regardless of membership would fix that if it ever matters — it is a
 policy on top of the same layout, not a different one.
 
+**Line art: keep the SVG when it is not much bigger.** 14 of the 50 sample URLs (28 %) are
+rasterised SVGs — flags, maps, diagrams, the kind of thing with fine lines and text, where
+rasterising is exactly what hurts. Measured sizes (SVG original vs the 500 px raster):
+
+| file | SVG | 500 px raster |
+|---|---|---|
+| Flag_of_France | 193 B | 713 B |
+| Flag_of_Ukraine | 429 B | 682 B |
+| Occupied_Berlin | 64.6 KB | 61.1 KB |
+| Flag_of_Spain | 152 KB | 21.2 KB |
+| Deutscher_Bund | 2.36 MB | 232 KB |
+
+So the answer is not "always keep the SVG": simple flags are far smaller as SVG, while a map with
+embedded bitmaps is 10x bigger. The rule that follows the data: **ship the SVG when it is at most
+~1.5x the raster's bytes, else ship the raster.** The bytes are known at build time because both
+are fetched anyway, so this is a per-image decision with no guessing. Where the SVG ships, it is
+sharp at every device pixel ratio and needs no JPEG XL at all; where it does not, the raster at
+700-960 px is the fallback.
+
+Math articles get this for free: the formulae themselves are already `$…$` → KaTeX, and their
+figures are the SVG case above.
+
 **Volume.** All images, ranked, is the right input: 986k keys already carry 94 % of read demand,
 and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since
 the order does not change.
