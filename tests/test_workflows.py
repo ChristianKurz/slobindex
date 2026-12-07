@@ -343,3 +343,20 @@ def test_every_builder_invocation_shares_one_dictionary():
     assert text.count('--dict $DICT') >= 2, text.count("--dict $DICT")
     # and each passes it only when the artifact is there, with a warning otherwise
     assert text.count("::warning::no dictionary artifact") == 1
+
+
+def test_one_dictionary_per_language_not_per_shard():
+    """The dict job must not inherit the shard matrix.
+
+    It did: `matrix: fromJSON(needs.plan.outputs.matrix)` is one entry per *shard*, so build
+    #43 trained six identical dictionaries (six volume downloads). The plan now publishes
+    `dicts` — one entry per language, first volume — and the job uses that.
+
+    The smoke job also failed with "Artifact not found: dict-de" because it only needed
+    `plan`: it asked for the dictionary before the job producing it had run.
+    """
+    text = (ROOT / ".github/workflows/build-corpus.yml").read_text()
+    assert "dicts: ${{ steps.m.outputs.dicts }}" in text
+    assert "matrix: ${{ fromJSON(needs.plan.outputs.dicts) }}" in text
+    smoke = text[text.index("  smoke:"):]
+    assert "needs: [plan, dict]" in smoke.split("runs-on:")[0]

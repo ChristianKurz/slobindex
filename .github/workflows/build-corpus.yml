@@ -64,6 +64,7 @@ jobs:
       # the fetch job is a matrix over volumes; without this line its matrix is empty and
       # every matrix job is skipped with an unresolved name (no error, no jobs)
       volumes: ${{ steps.m.outputs.volumes }}
+      dicts: ${{ steps.m.outputs.dicts }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -122,6 +123,12 @@ jobs:
           for r in rows:
               vols_out[(r["lang"], r["vol"])] = {"lang": r["lang"], "vol": r["vol"]}
           print("volumes=" + json.dumps({"include": sorted(vols_out.values(), key=lambda r: (r["lang"], r["vol"]))}))
+          # one dictionary per language: train it from the first volume of that language only,
+          # otherwise every shard would download a volume and train an identical one
+          first = {}
+          for r in sorted(rows, key=lambda r: (r["lang"], r["vol"])):
+              first.setdefault(r["lang"], {"lang": r["lang"], "vol": r["vol"]})
+          print("dicts=" + json.dumps({"include": sorted(first.values(), key=lambda r: r["lang"])}))
           PY
           echo "planned jobs:"; grep -o '"lang": "[a-z]*", "vol": "[0-9]*", "shard": [0-9]*, "shards": [0-9]*' "$GITHUB_OUTPUT" || true
 
@@ -253,7 +260,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.dicts) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -407,7 +414,7 @@ jobs:
   # --jobs 1 is deliberate: --limit is per worker, and only a single worker keeps the
   # selection deterministic and the first refs *exactly* the most-viewed ones.
   smoke:
-    needs: plan
+    needs: [plan, dict]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
