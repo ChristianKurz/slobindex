@@ -285,13 +285,27 @@ jobs:
       - name: Install the build extras
         run: uv sync --locked --extra build
 
+      # The training text is one wiki dump, so the result is a pure function of (lang, dump,
+      # training parameters) — and it costs a 4.2 GB slob download plus ~5 minutes to make.
+      # Cache it, keyed by all three: a dictionary from another dump is still *valid* zstd (no
+      # correctness risk), but it compresses the wrong corpus's vocabulary and the parts would
+      # get worse for no visible reason. Bump the v1 when the sampling or size changes.
+      - name: Cache the dictionary
+        id: dict
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/dict-${{ matrix.lang }}.zstd
+          key: zstd-dict-${{ matrix.lang }}-${{ inputs.dump || '20261101' }}-v1
+
       - name: Download the volume
+        if: steps.dict.outputs.cache-hit != 'true'
         uses: actions/download-artifact@v8
         with:
           name: slob-${{ matrix.lang }}-vol${{ matrix.vol }}
           path: ${{ runner.temp }}/slobs
 
       - name: Train it
+        if: steps.dict.outputs.cache-hit != 'true'
         env:
           LANG_CODE: ${{ matrix.lang }}
         run: |
@@ -300,7 +314,12 @@ jobs:
             --db "$RUNNER_TEMP/unused.db" --lang "$LANG_CODE" \
             --train-dict "$RUNNER_TEMP/dict-$LANG_CODE.zstd" \
             "$RUNNER_TEMP"/slobs/*.slob | sed -n 1p
+
+      - name: Report the dictionary
+        run: |
+          set -euo pipefail
           ls -la "$RUNNER_TEMP"/dict-*.zstd
+          echo "cache hit: ${{ steps.dict.outputs.cache-hit }}"
 
       - uses: actions/upload-artifact@v7
         with:

@@ -381,3 +381,21 @@ def test_probe_options_are_passed_with_equals():
     for opt in ("variants", "efforts", "distances", "widths", "limit"):
         assert '--%s="${{ inputs.%s }}"' % (opt, opt) in text, opt
         assert "--%s -" % opt not in text
+
+
+def test_the_dictionary_is_cached_but_keyed_by_dump_and_params():
+    """The dictionary is a pure function of (lang, dump, training parameters).
+
+    It costs a 4.2 GB slob download and ~5 minutes, so caching it is free money — but a key
+    that ignores the dump would silently reuse last month's vocabulary. That is not a
+    correctness bug (a zstd dictionary is just bytes), which is exactly why it would go
+    unnoticed: the parts would simply compress worse. The key carries the dump and a version
+    for the training parameters, and the volume download is skipped on a hit.
+    """
+    text = (ROOT / ".github/workflows/build-corpus.yml").read_text()
+    assert "zstd-dict-${{ matrix.lang }}-${{ inputs.dump || '20261101' }}-v1" in text
+    assert "steps.dict.outputs.cache-hit != 'true'" in text
+    # the expensive step inside the dict job must be the one that is skipped
+    job = text[text.index("  dict:"):text.index("  volume:")]
+    dl = job.index("name: Download the volume")
+    assert "if: steps.dict.outputs.cache-hit != 'true'" in job[dl:dl + 300]
