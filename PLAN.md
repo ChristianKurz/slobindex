@@ -305,6 +305,31 @@ So "all images" is a pipeline limit rather than a budget. The honest shape is ti
 (500k = 3.9 GB, or 986k = 7.6 GB) in full, and keep the tail **fetch-on-demand**, where an image
 nobody opens costs nothing beyond its index entry.
 
+### Splitting across files: yes, and the index is what costs
+
+Asked whether the store can be one file per million images. It can, in three shapes, and the
+measurements say which one to use:
+
+| shape | mechanism | limit |
+|---|---|---|
+| several SQLite databases | `ATTACH` | **10 files** per connection (measured `MAX_ATTACHED=10`) |
+| one index + N data files | key → (file, offset, length) lookup | none |
+| packs (shipped unit) | range request per image | none |
+
+An index for **1 M images costs 31 MB with a 63-bit hash key**, and 96 MB with the text key as
+primary key (measured; 31 vs 96 bytes per image). Lookup is **8 µs**, so the router shape is free
+at query time but not at storage: for all 51 M images the index alone would be 1.6 GB (hashed) or
+4.9 GB (text). That is why the index belongs *inside each tier*, not in one global file.
+
+Sizing: at 700 px the per-image cost is ~8 KB, so **1 M images = 8 GB** in one file — too large for
+a phone download and awkward as an artifact. 200k images (~1.6 GB) or 100k (~800 MB) are better
+units, which is what the tier numbering already assumes.
+
+The *local* database stays one file: it is the writable cache, and the measured cost of writing
+into it is 7.2 % overhead with 0.12 s to append 2 000 rows. Splitting the cache would add the
+`ATTACH` limit and per-file overhead to buy nothing — the thing that benefits from splitting is
+the shipped, read-only data.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
