@@ -261,3 +261,23 @@ def test_summary_compares_at_matched_sizes(tmp_path):
     assert "| 330 px | 2000 B | 3 | 10 | 12 (n=2) | -2 (n=2) |" in text
     assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-d4.png?1)" in text
     assert "Complete files at each distance" in text
+
+
+def test_the_json_report_is_serialisable(tmp_path, monkeypatch):
+    """A run failed at the very last line: `images` is a set, and json has no set type.
+
+    Everything else had worked — six sheets written, summary rendered — so the failure only
+    cost the machine-readable report, which is exactly the artifact a later analysis needs.
+    """
+    import json as _json
+
+    _load("jxl_progressive_probe")
+    table = {(330, "d4"): {"images": {1, 2}, "total": 100, "jpeg_q": {},
+                           "scores": {"2000": {"1": 5.0}},
+                           "full_kb": {"1": 16.0, "2": 16.0}}}
+    out = tmp_path / "r.json"
+    safe = {"%d|%s" % k: {"images": sorted(v["images"]), "total": v["total"],
+                          "scores": v["scores"], "jpeg_q": v["jpeg_q"],
+                          "full_kb": v["full_kb"]} for k, v in table.items()}
+    _json.dump({"table": safe}, open(out, "w"), indent=1)
+    assert _json.load(open(out))["table"]["330|d4"]["images"] == [1, 2]

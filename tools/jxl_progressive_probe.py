@@ -270,8 +270,17 @@ def main():
     if a.summary_md:
         _summary(a.summary_md, table, budgets, variants, widths, a, image_base=a.image_url_base)
 
-    json.dump({"table": {"%d|%s" % k: v for k, v in table.items()}},
-              open(a.out, "w"), indent=1)
+    # `images` is a set; json has no set type and the report is read by people
+    safe = {}
+    for (width, name), cell in table.items():
+        safe["%d|%s" % (width, name)] = {
+            "images": sorted(cell.get("images", [])),
+            "total": cell.get("total", 0),
+            "scores": cell.get("scores", {}),
+            "jpeg_q": dict(cell.get("jpeg_q", {}).items()),
+            "full_kb": cell.get("full_kb", {}),
+        }
+    json.dump({"table": safe}, open(a.out, "w"), indent=1)
     print("\nwrote %s" % a.out)
 
 
