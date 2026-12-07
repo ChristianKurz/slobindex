@@ -404,6 +404,33 @@ build should report the SVG total and the worst offenders rather than silently a
 Math articles get this for free: formulae are already `$…$` → KaTeX, and their figures are the
 SVG case above.
 
+**How the reader uses it.** Two artifacts per tier, same order, same offsets:
+
+- `images-<lang>-NN.prefix` — the first ~2 KB of every image, plus the 16-byte index
+  (key, offset, prefix length, full length). 200k images = 400 MB.
+- `images-<lang>-NN.pack` — the complete JXL files. 200k at 960 px / d12 = 2.3 GB.
+
+So "the first 200k images at 2 KB" is a real download: 400 MB, and it renders as a low-quality
+grid. **Improving one image is one HTTP range request** against the pack —
+`[offset + prefix_len, offset + full_len)` — which the CDN honours (verified: `206`,
+`content-range: bytes 0-1023/185908`, `accept-ranges: bytes`). No object store needed for that.
+
+**Where the fetched remainder goes.** The shipped file stays read-only and verifiable, so the
+remainder lands in a separate writable cache — `images-cache.db(key, level, bytes)` with
+`level` in {prefix, full}. The cache is capped and evictable; deleting it costs only the
+downloads it held. This is why the store was split into a shipped file plus a cache from the
+start.
+
+**"If every image is clicked, does the cache become the pack?"** In payload, yes — the same JXL
+bytes, once each — but not byte-identical: SQLite adds pages and an index (order 5-15 %), and the
+cache keeps its own key order. Someone who reaches that point should download the pack instead,
+which is exactly the upgrade path the prefix pack is designed to make cheap.
+
+**Serving a prefix.** Browsers may or may not paint a truncated JXL — that is the one behaviour
+still unverified — but the viewer need not depend on it: it can decode the prefix with libjxl
+(proven working through ctypes on the phone) and serve a complete PNG. The prefix pack is
+therefore a storage format, not an assumption about the browser.
+
 **Volume.** All images, ranked, is the right input: 986k keys already carry 94 % of read demand,
 and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since
 the order does not change.
