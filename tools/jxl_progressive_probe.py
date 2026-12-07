@@ -280,7 +280,8 @@ def main():
     if a.emit_dir:
         _contact_sheets(a.emit_dir, table, budgets, len(urls), widths)
     if a.summary_md:
-        _summary(a.summary_md, table, budgets, variants, widths, a, image_base=a.image_url_base)
+        _summary(a.summary_md, table, budgets, variants, widths, a, image_base=a.image_url_base,
+                 emit_dir=a.emit_dir, count=len(urls))
 
     # `images` is a set; json has no set type and the report is read by people
     safe = {}
@@ -378,15 +379,70 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
-def _summary(path, table, budgets, variants, widths, args, image_base=None):
+def _hero(emit_dir, width, variants, budgets, count):
+    """The first image that has the original and every cell, for the picture table."""
+    for n in range(1, count + 1):
+        need = [os.path.join(emit_dir, "img%02d-w%d-orig.png" % (n, width))]
+        need += [_find(os.path.join(emit_dir, "img%02d-w%d-jpeg-%05dB-q*.png" % (n, width, b)))
+                 for b in budgets]
+        for v in variants:
+            need += [_find(os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png"
+                                        % (n, width, v[0], b))) for b in budgets]
+        if all(need):
+            return n
+    return None
+
+
+def _picture_table(emit_dir, table, budgets, variants, width, count, image_base):
+    """Rows are byte budgets, columns are the original, JPEG and each distance, one image.
+
+    Embedding the pictures in the table is what makes the numbers checkable at a glance: the
+    same subject at every setting, with its score underneath.
+    """
+    if not image_base:
+        return []
+    n = _hero(emit_dir, width, variants, budgets, count)
+    if n is None:
+        return []
+    base = image_base.rstrip("/")
+
+    def cell(path, score):
+        if not path:
+            return "—"
+        name = os.path.basename(path)
+        return "![%s](%s/%s)<br>%s" % (name, base, name,
+                                       ("%.0f" % score) if score is not None else "—")
+
+    jcell = table.get((width, "jpeg"), {})
+    lines = ["", "#### %d px, image %d, same subject at every setting" % (width, n), ""]
+    lines.append("| budget | original | JPEG at that size | "
+                 + " | ".join("JXL `%s`" % v[0] for v in variants) + " |")
+    lines.append("|" + "---|" * (3 + len(variants)))
+    for b in budgets:
+        cells = [cell(os.path.join(emit_dir, "img%02d-w%d-orig.png" % (n, width)), None),
+                 cell(_find(os.path.join(emit_dir,
+                                         "img%02d-w%d-jpeg-%05dB-q*.png" % (n, width, b))),
+                      (jcell.get("scores", {}).get(str(b)) or {}).get(str(n)))]
+        for v in variants:
+            name = v[0]
+            cells.append(cell(_find(os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png"
+                                                 % (n, width, name, b))),
+                              (table.get((width, name), {}).get("scores", {})
+                               .get(str(b)) or {}).get(str(n))))
+        lines.append("| **%d B** | %s |" % (b, " | ".join(cells)))
+    return lines
+
+
+def _summary(path, table, budgets, variants, widths, args, image_base=None, emit_dir=None,
+             count=0):
     """Markdown for $GITHUB_STEP_SUMMARY: matched-size numbers, then the pictures."""
     lines = ["## Same bytes, different formats", "",
              "Each row is one byte budget. The JPEG column is **bisected to that exact size** "
              "(quality chosen per image), so the comparison is like-for-like; the JXL column is "
              "a prefix of a progressive file cut at the same budget. Mean %s, higher is better "
              "(~90 reads as visually indistinguishable)." % jxl_prefix.metric_name(), ""]
-    lines += ["| width | budget | JPEG q | JPEG | "
-              + " | ".join(v[0] for v in variants)
+    lines += ["| width | budget | JPEG (quality) | JPEG score | "
+              + " | ".join("JXL `%s`" % v[0] for v in variants)
               + " | paired Δ |", "|" + "---|" * (5 + len(variants))]
     for width in widths:
         jcell = table.get((width, "jpeg"))
@@ -403,7 +459,7 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
                 x = table.get((width, name), {}).get("scores", {}).get(str(b), {})
                 cells.append("%.0f (n=%d)" % (_mean(x), len(x)) if x else "no decode")
                 deltas += [j[k] - x[k] for k in x if k in j]
-            lines.append("| %d px | %d B | %s | %.0f | %s | %s |" % (
+            lines.append("| %d px | %d B | q%s | %.0f | %s | %s |" % (
                 width, b, ("%.0f" % q) if q is not None else "-", _mean(j),
                 " | ".join(cells),
                 ("%+.0f (n=%d)" % (sum(deltas) / len(deltas), len(deltas))) if deltas else "-"))
@@ -431,8 +487,13 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
                 num(_mean(jpg)),
                 ("%+.0f" % (sum(paired) / len(paired))) if paired else "-", len(paired)))
 
+    if emit_dir and image_base:
+        for width in widths:
+            lines += _picture_table(emit_dir, table, budgets, variants, width, count,
+                                    image_base)
+
     if image_base:
-        lines += ["", "### What it looks like", "",
+        lines += ["", "### Full contact sheets", "",
                   "Pairs at matched bytes: original, then JPEG and JXL at 2/4/8 KB. Every cell "
                   "is shown at 330 px, the size a reader sees."]
         for width in widths:

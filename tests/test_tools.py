@@ -258,7 +258,7 @@ def test_summary_compares_at_matched_sizes(tmp_path):
                    type("A", (), {"cache_bust": "1"})(),
                    image_base="https://raw.githubusercontent.com/o/r/jxl-visual")
     text = md.read_text()
-    assert "| 330 px | 2000 B | 3 | 10 | 12 (n=2) | -2 (n=2) |" in text
+    assert "| 330 px | 2000 B | q3 | 10 | 12 (n=2) | -2 (n=2) |" in text
     assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-d4.png?1)" in text
     assert "One complete file, against a JPEG of the same size" in text
 
@@ -329,3 +329,30 @@ def test_summary_prices_a_complete_file_against_a_matched_jpeg(tmp_path):
     text = md.read_text()
     assert "One complete file, against a JPEG of the same size" in text
     assert "| 330 px | `d4` | 8 KB | 74 | 66 | +8 | 2 |" in text
+
+
+def test_the_summary_embeds_the_pictures_in_a_table(tmp_path):
+    """The numbers should be checkable by eye in the same table, not in a separate artifact.
+
+    One representative image across every setting: rows are byte budgets, columns are the
+    original, a JPEG bisected to that size, and each distance — each cell an <img> with its
+    score underneath.
+    """
+    from PIL import Image
+
+    probe = _load("jxl_progressive_probe")
+    for name, colour in (("img01-w330-orig.png", (235, 230, 225)),
+                         ("img01-w330-jpeg-02000B-q7.png", (175, 170, 165)),
+                         ("img01-w330-d4-02000B.png", (120, 130, 140))):
+        Image.new("RGB", (330, 240), colour).save(str(tmp_path / name))
+
+    table = {(330, "jpeg"): {"scores": {"2000": {"1": 9.0}}, "jpeg_q": {"2000": {"1": 3}}},
+             (330, "d4"): {"scores": {"2000": {"1": 11.0}}}}
+    lines = probe._picture_table(str(tmp_path), table, (2000,), (("d4", ("-p",), 4.0),),
+                                 330, 1, "https://raw.githubusercontent.com/o/r/jxl-visual")
+    text = "\n".join(lines)
+    assert "same subject at every setting" in text
+    assert "| **2000 B** |" in text
+    # each cell is the image plus its score
+    assert "img01-w330-d4-02000B.png)<br>11" in text
+    assert "img01-w330-jpeg-02000B-q7.png)<br>9" in text
