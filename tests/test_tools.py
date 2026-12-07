@@ -304,3 +304,28 @@ def test_no_two_tuple_unpacking_of_variants():
     src = (ROOT / "tools/jxl_progressive_probe.py").read_text()
     assert "for name, _flags in variants" not in src
     assert "for name, flags in variants" not in src
+
+
+def test_summary_prices_a_complete_file_against_a_matched_jpeg(tmp_path):
+    """The store ships one rendition, so the decisive number is complete-vs-complete.
+
+    Run #14 showed a finished JXL d4 at 8 KB scoring 75 against a JPEG bisected to 8 KB at 66
+    — JXL is ahead as a *file*, while losing badly as a *prefix*. Both must be on the page or
+    the numbers argue for the wrong design.
+    """
+    probe = _load("jxl_progressive_probe")
+    table = {(330, "jpeg"): {"images": {1}, "total": 9000,
+                             "jpeg_q": {"8000": {"1": 49}},
+                             "scores": {"8000": {"1": 66.0}}},
+             (330, "d4"): {"images": {1, 2}, "total": 16000, "jpeg_q": {},
+                           "scores": {"full": {"1": 75.0, "2": 74.0}},
+                           "full_kb": {"1": 8.0, "2": 8.2},
+                           "full_jpeg_q": {"1": 49, "2": 49},
+                           "full_jpeg_kb": {"1": 8.0, "2": 8.0},
+                           "full_jpeg_score": {"1": 66.0, "2": 67.0}}}
+    md = tmp_path / "s.md"
+    probe._summary(str(md), table, (8000,), (("d4", ("-p",), 4.0),), [330],
+                   type("A", (), {"cache_bust": "1"})())
+    text = md.read_text()
+    assert "One complete file, against a JPEG of the same size" in text
+    assert "| 330 px | `d4` | 8 KB | 74 | 66 | +8 | 2 |" in text

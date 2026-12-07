@@ -225,6 +225,18 @@ def main():
                     Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
                         small, "PNG")
                     key = "full" if budget == len(data) else str(budget)
+                    if key == "full":
+                        # the store question, priced against the same bytes in JPEG: a complete
+                        # JXL file versus a complete JPEG bisected to the same size
+                        fj = os.path.join(work, "i%d-w%d-%s-full-q.jpg" % (n, width, name))
+                        fq, fsize = match_jpeg(png, len(data), fj)
+                        fdisp = fj + "-330.png"
+                        Image.open(fj).convert("RGB").resize(ref330.size,
+                                                            Image.LANCZOS).save(fdisp, "PNG")
+                        cell.setdefault("full_jpeg_q", {})[str(n)] = fq
+                        cell.setdefault("full_jpeg_kb", {})[str(n)] = fsize / 1024
+                        cell.setdefault("full_jpeg_score", {})[str(n)] = \
+                            jxl_prefix.score_value(ref_png, fdisp)
                     cell["scores"].setdefault(key, {})[str(n)] = \
                         jxl_prefix.score_value(ref_png, small)
                     if key == "full":
@@ -392,17 +404,24 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
                 " | ".join(cells),
                 ("%+.0f (n=%d)" % (sum(deltas) / len(deltas), len(deltas))) if deltas else "-"))
 
-    # the whole-file quality per distance: a prefix is only useful if the finished picture is
-    lines += ["", "Complete files at each distance — what the reader ends up seeing on screen:",
-              "", "| width | distance | size | score |", "|---|---|---|---|"]
+    # The store decision: one complete file, priced against a JPEG of the same size. This is
+    # what matters if we ship one rendition rather than a growing prefix.
+    lines += ["", "### One complete file, against a JPEG of the same size", "",
+              "This is the store question, not the prefix question: a finished JXL versus a "
+              "finished JPEG bisected to the same bytes. Positive Δ means JXL is better.", "",
+              "| width | distance | JXL size | JXL | JPEG | Δ | n |", "|---|---|---|---|---|---|---|"]
     for width in widths:
         for v in variants:
             name = v[0]
             cell = table.get((width, name), {})
             full = cell.get("scores", {}).get("full", {})
-            if full:
-                lines.append("| %d px | `%s` | %.0f KB | %.0f |" % (
-                    width, name, _mean(cell.get("full_kb", {})), _mean(full)))
+            if not full:
+                continue
+            jpg = cell.get("full_jpeg_score", {})
+            paired = [full[k] - jpg[k] for k in full if k in jpg]
+            lines.append("| %d px | `%s` | %.0f KB | %.0f | %.0f | %s | %d |" % (
+                width, name, _mean(cell.get("full_kb", {})), _mean(full), _mean(jpg),
+                ("%+.0f" % (sum(paired) / len(paired))) if paired else "-", len(paired)))
 
     if image_base:
         lines += ["", "### What it looks like", "",
