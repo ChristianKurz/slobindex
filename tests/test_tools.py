@@ -227,7 +227,7 @@ def test_contact_sheet_and_summary_render_without_libjxl(tmp_path):
     sheet = tmp_path / "sheet-w330-p.png"
     assert sheet.exists()
     with Image.open(sheet) as im:
-        assert im.width == 330 * 3          # plan + two budgets
+        assert im.width == 330 * 4          # plan + JPEG + two budgets
         assert im.height >= 2 * 260         # two images
 
     md = tmp_path / "summary.md"
@@ -237,3 +237,34 @@ def test_contact_sheet_and_summary_render_without_libjxl(tmp_path):
     assert "2000 B" in text and "8000 B" in text
     assert "1/2=55" in text                 # decoded count and mean, per cell
     assert "jxl-visual" in text             # tells the reader where the pictures are
+
+
+def test_sheets_include_a_jpeg_column_per_width(tmp_path):
+    """The no-new-format option must be visible, not just scored.
+
+    A sheet that compares JXL prefixes only against the 330 px plan cannot answer "is any of
+    this worth switching for" — at 500 px the fair comparison is a 500 px JPEG q30, which is
+    what a srcset-based store would ship today.
+    """
+    from PIL import Image
+
+    probe = _load("jxl_progressive_probe")
+    for n in (1,):
+        Image.new("RGB", (330, 240), (210, 200, 190)).save(
+            str(tmp_path / ("img%02d-plan-q30.png" % n)))
+        Image.new("RGB", (330, 240), (150, 160, 170)).save(
+            str(tmp_path / ("img%02d-w500-jpeg30.png" % n)))
+        Image.new("RGB", (330, 240), (100, 110, 120)).save(
+            str(tmp_path / ("img%02d-w500-p-08000B.png" % n)))
+
+    table = {(500, "jpeg30"): {"n": 1, "total": 9000, "scores": {0: [47.0]}},
+             (500, "p"): {"n": 1, "total": 16000, "scores": {8000: [55.0]}}}
+    probe._contact_sheets(str(tmp_path), table, (8000,), 1, 30)
+    with Image.open(tmp_path / "sheet-w500-p.png") as im:
+        assert im.width == 330 * 3          # plan, JPEG at this width, one budget
+    md = tmp_path / "s.md"
+    probe._summary(str(md), table, (8000,), [{"bytes": 9000, "score": 47.5}], (),
+                   type("A", (), {"jpeg_quality": 30, "cache_bust": "1"})(), 1)
+    text = md.read_text()
+    assert "JPEG q30" in text and "whole file" in text.lower()
+    assert "jxl-visual" in text
