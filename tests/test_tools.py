@@ -222,18 +222,18 @@ def test_sheet_pairs_jpeg_and_jxl_at_matched_bytes(tmp_path):
             Image.new("RGB", (330, 240), colours["jpeg"]).save(
                 str(tmp_path / ("img%02d-w500-jpeg-%05dB-q7.png" % (n, b))))
             Image.new("RGB", (330, 240), colours["jxl"]).save(
-                str(tmp_path / ("img%02d-w500-p-%05dB.png" % (n, b))))
+                str(tmp_path / ("img%02d-w500-d4-%05dB.png" % (n, b))))
 
     table = {(500, "jpeg"): {"images": {1, 2}, "total": 20000,
-                             "jpeg_q": {2000: {"1": 3, "2": 4}, 8000: {"1": 11, "2": 12}},
-                             "scores": {2000: {"1": 9.0, "2": 10.0},
-                                        8000: {"1": 45.0, "2": 46.0}}},
-             (500, "p"): {"images": {1, 2}, "total": 16000, "jpeg_q": {},
-                          "scores": {2000: {"1": 11.0, "2": 12.0},
-                                     8000: {"1": 55.0, "2": 54.0}}}}
+                             "jpeg_q": {"2000": {"1": 3, "2": 4}, "8000": {"1": 11, "2": 12}},
+                             "scores": {"2000": {"1": 9.0, "2": 10.0},
+                                        "8000": {"1": 45.0, "2": 46.0}}},
+             (500, "d4"): {"images": {1, 2}, "total": 16000, "jpeg_q": {},
+                           "scores": {"2000": {"1": 11.0, "2": 12.0},
+                                      "8000": {"1": 55.0, "2": 54.0}}}}
     probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2, [500])
 
-    with Image.open(tmp_path / "sheet-500px-p.png") as sheet:
+    with Image.open(tmp_path / "sheet-500px-d4.png") as sheet:
         # original, then (jpeg, jxl) per budget
         assert sheet.width == 330 * 5
         for column, key in enumerate(("orig", "jpeg", "jxl", "jpeg", "jxl")):
@@ -244,16 +244,20 @@ def test_summary_compares_at_matched_sizes(tmp_path):
     probe = _load("jxl_progressive_probe")
     # scores are keyed by image, so the two formats can be compared on the same pictures
     table = {(330, "jpeg"): {"images": {1, 2}, "total": 18000,
-                             "jpeg_q": {2000: {"1": 3, "2": 3}, 8000: {"1": 11, "2": 12}},
-                             "scores": {2000: {"1": 9.0, "2": 10.0},
-                                        8000: {"1": 45.0, "2": 46.0}}},
-             (330, "p"): {"images": {1, 2}, "total": 16000, "jpeg_q": {},
-                          "scores": {2000: {"1": 11.0, "2": 12.0},
-                                     8000: {"1": 55.0, "2": 54.0}}}}
+                             "jpeg_q": {"2000": {"1": 3, "2": 3},
+                                        "8000": {"1": 11, "2": 12}},
+                             "scores": {"2000": {"1": 9.0, "2": 10.0},
+                                        "8000": {"1": 45.0, "2": 46.0}}},
+             (330, "d4"): {"images": {1, 2}, "total": 16000, "jpeg_q": {},
+                           "full_kb": {"1": 16.0, "2": 16.0},
+                           "scores": {"2000": {"1": 11.0, "2": 12.0},
+                                      "8000": {"1": 55.0, "2": 54.0},
+                                      "full": {"1": 82.0, "2": 83.0}}}}
     md = tmp_path / "summary.md"
-    probe._summary(str(md), table, (2000, 8000), (("p", ()),), [330],
+    probe._summary(str(md), table, (2000, 8000), (("d4", ("-p",), 4.0),), [330],
                    type("A", (), {"cache_bust": "1"})(),
                    image_base="https://raw.githubusercontent.com/o/r/jxl-visual")
     text = md.read_text()
     assert "| 330 px | 2000 B | 3 | 10 | 12 (n=2) | -2 (n=2) |" in text
-    assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-p.png?1)" in text
+    assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-d4.png?1)" in text
+    assert "Complete files at each distance" in text

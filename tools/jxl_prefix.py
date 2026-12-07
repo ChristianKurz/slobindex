@@ -79,6 +79,12 @@ def bind(lib):
         ctypes.c_void_p, ctypes.POINTER(PixelFormat), ctypes.c_void_p, ctypes.c_size_t]
     lib.JxlDecoderFlushImage.argtypes = [ctypes.c_void_p]
     lib.JxlDecoderFlushImage.restype = ctypes.c_int
+    # Ask for sRGB output. Without this, libjxl hands back pixels in the file's own colour
+    # encoding (some Wikimedia PNGs carry a linear or ICC profile), and treating those bytes
+    # as sRGB renders them far too dark — measured at -50% mean brightness on one sample.
+    lib.JxlColorEncodingSetToSRGB.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.JxlDecoderSetPreferredColorProfile.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.JxlDecoderSetPreferredColorProfile.restype = ctypes.c_int
 
 
 def decode_prefix(lib, data, detail="passes"):
@@ -87,7 +93,13 @@ def decode_prefix(lib, data, detail="passes"):
     if not dec:
         raise SystemExit("JxlDecoderCreate failed")
     try:
-        lib.JxlDecoderSubscribeEvents(dec, BASIC_INFO | FRAME | FULL_IMAGE | FRAME_PROGRESSION)
+        # COLOR_ENCODING must be subscribed or the event never arrives, and the sRGB request
+        # below is silently never made — which is exactly how a file with an ICC profile
+        # (Wikimedia photos often carry one) came out 50% too dark.
+        lib.JxlDecoderSubscribeEvents(
+            dec, BASIC_INFO | COLOR_ENCODING | FRAME | FULL_IMAGE | FRAME_PROGRESSION)
+        srgb = ctypes.create_string_buffer(256)      # opaque JxlColorEncoding
+        lib.JxlColorEncodingSetToSRGB(srgb, 0)       # 0 = not grayscale
         lib.JxlDecoderSetProgressiveDetail(dec, DETAIL[detail])
         fmt = PixelFormat(num_channels=4, data_type=JXL_TYPE_UINT8,
                           endianness=JXL_NATIVE_ENDIAN, align=0)
@@ -111,7 +123,13 @@ def decode_prefix(lib, data, detail="passes"):
                     w = int.from_bytes(info[4:8], "little")
                     h = int.from_bytes(info[8:12], "little")
                 continue
-            if status in (COLOR_ENCODING, FRAME):
+            if status == COLOR_ENCODING:
+                # Only legal after this event: ask for sRGB output, because libjxl otherwise
+                # returns pixels in the file's own encoding (a linear or ICC profile makes the
+                # result look far too dark once its bytes are treated as sRGB).
+                lib.JxlDecoderSetPreferredColorProfile(dec, srgb)
+                continue
+            if status == FRAME:
                 continue                        # informational: the frame is starting
             if status == NEED_IMAGE_OUT_BUFFER:
                 if lib.JxlDecoderImageOutBufferSize(dec, ctypes.byref(fmt),

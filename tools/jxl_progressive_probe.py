@@ -43,14 +43,13 @@ BUDGETS = (2000, 4000, 8000, 16000)
 WIDTHS = (330, 500, 960)
 # Tried in order; anything the installed cjxl does not advertise is skipped, because asking for
 # an unknown flag makes cjxl fail rather than fall back.
-VARIANTS = (
-    ("p", ("-p",)),
-    ("p+ac", ("-p", "--progressive_ac")),
-    ("p+dc1", ("-p", "--progressive_dc", "1")),
-    ("p+dc2", ("-p", "--progressive_dc", "2")),
-    ("p+resp", ("-p", "--responsive", "1")),
-    ("all", ("-p", "--progressive_ac", "--progressive_dc", "2", "--responsive", "1")),
-)
+# The axis that matters is the quality target, not the flag combination: a higher distance
+# spends fewer bytes per pass, so the first useful preview arrives sooner. What a store needs is
+# a distance whose *final* file is still good for a screen. `--progressive_ac` and
+# `--progressive_dc` were tried and dropped: the first is byte-identical at lossy distances,
+# the second makes partial flushes worse.
+def variant_name(distance):
+    return "d%s" % distance
 
 
 def fetch(url, cache):
@@ -125,7 +124,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sample", default="tests/data/jxl-sample.json")
     ap.add_argument("--limit", type=int, default=6)
-    ap.add_argument("--distance", default="4")
+    ap.add_argument("--distances", default="4",
+                    help="cjxl -d targets to compare, comma separated (higher = smaller)")
     ap.add_argument("--out", default="jxl-progressive.json")
     ap.add_argument("--cache", default="jxl-sample")
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
@@ -143,11 +143,14 @@ def main():
     widths = [int(x) for x in a.widths.split(",") if x.strip()]
     budgets = [int(x) for x in a.budgets.split(",") if x.strip()]
     help_text = cjxl_help()
-    variants = [(n, f) for n, f in VARIANTS if supported(help_text, f)]
+    if "--progressive" not in help_text:
+        raise SystemExit("this cjxl has no --progressive: a prefix cannot decode at all")
+    distances = [d.strip() for d in a.distances.split(",") if d.strip()]
+    variants = [(variant_name(d), ("-p",), float(d)) for d in distances]
     print("cjxl flags offered: %s"
           % ", ".join(f for f in ("--progressive", "--progressive_ac", "--progressive_dc",
                                   "--responsive") if f in help_text))
-    print("variants tried: %s\n" % ", ".join(n for n, _ in variants) or "(none)")
+    print("distances tried: %s (all with --progressive)\n" % ", ".join(distances))
     if a.emit_dir:
         os.makedirs(a.emit_dir, exist_ok=True)
 
@@ -193,24 +196,24 @@ def main():
                                                         "scores": {}, "jpeg_q": {}})
                 jc["images"].add(n)
                 jc["total"] += size
-                jc["scores"].setdefault(budget, {})[str(n)] = \
+                jc["scores"].setdefault(str(budget), {})[str(n)] = \
                     jxl_prefix.score_value(ref_png, disp)
-                jc["jpeg_q"].setdefault(budget, {})[str(n)] = q
+                jc["jpeg_q"].setdefault(str(budget), {})[str(n)] = q
                 if a.emit_dir:
                     Image.open(disp).save(os.path.join(
                         a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png" % (n, width, budget, q)),
                         "PNG")
 
-            for name, flags in variants:
+            for name, flags, dist in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
-                if not encode(png, jxl_file, a.distance, flags):
+                if not encode(png, jxl_file, dist, flags):
                     continue
                 data = open(jxl_file, "rb").read()
                 cell = table.setdefault((width, name), {"images": set(), "total": 0,
                                                         "scores": {}, "jpeg_q": {}})
                 cell["images"].add(n)
                 cell["total"] += len(data)
-                for budget in budgets:
+                for budget in [*budgets, len(data)]:
                     if budget > len(data):
                         continue
                     raw, size_img, note = jxl_prefix.decode_prefix(lib, data[:budget])
@@ -221,8 +224,11 @@ def main():
                     jxl_prefix.to_png(raw, size_img, out)
                     Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
                         small, "PNG")
-                    cell["scores"].setdefault(budget, {})[str(n)] = \
+                    key = "full" if budget == len(data) else str(budget)
+                    cell["scores"].setdefault(key, {})[str(n)] = \
                         jxl_prefix.score_value(ref_png, small)
+                    if key == "full":
+                        cell.setdefault("full_kb", {})[str(n)] = len(data) / 1024
                     if a.emit_dir:
                         Image.open(small).save(os.path.join(
                             a.emit_dir, "img%02d-w%d-%s-%05dB.png"
@@ -251,6 +257,12 @@ def main():
                 if paired:
                     line += "  | %-6s %6.1f (n=%d, JPEG-JXL %+.0f)" % (
                         name, _mean(x), len(x), sum(paired) / len(paired))
+            for name, _flags, _dist in variants:
+                cell = table.get((width, name), {})
+                full = cell.get("scores", {}).get("full", {})
+                if full:
+                    line += "   full: %.0f KB score %.0f" % (
+                        _mean(cell.get("full_kb", {})), _mean(full))
             print(line)
 
     if a.emit_dir:
@@ -307,12 +319,12 @@ def _contact_sheets(emit_dir, table, budgets, count, widths):
                 continue
             columns = [("orig", None, "original")]
             for b in usable:
-                jq = _mean(jcell["jpeg_q"].get(b))
-                jscore = _mean(jcell["scores"].get(b))
+                jq = _mean(jcell["jpeg_q"].get(str(b)))
+                jscore = _mean(jcell["scores"].get(str(b)))
                 columns.append(("jpeg", b, "JPEG ~%dK%s%s"
                                 % (b // 1024, " q%.0f" % jq if jq is not None else "",
                                    " · %.0f" % jscore if jscore is not None else "")))
-                xscore = _mean(cell["scores"].get(b))
+                xscore = _mean(cell["scores"].get(str(b)))
                 columns.append(("jxl", b, "JXL %dK%s"
                                 % (b // 1024,
                                    " · %.0f" % xscore if xscore is not None else "")))
@@ -348,20 +360,22 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
              "(quality chosen per image), so the comparison is like-for-like; the JXL column is "
              "a prefix of a progressive file cut at the same budget. Mean %s, higher is better "
              "(~90 reads as visually indistinguishable)." % jxl_prefix.metric_name(), ""]
-    lines += ["| width | budget | JPEG q | JPEG | " + " | ".join(n for n, _ in variants)
+    lines += ["| width | budget | JPEG q | JPEG | "
+              + " | ".join(v[0] for v in variants)
               + " | paired Δ |", "|" + "---|" * (5 + len(variants))]
     for width in widths:
         jcell = table.get((width, "jpeg"))
         if not jcell:
             continue
         for b in budgets:
-            j = jcell["scores"].get(b, {})
+            j = jcell["scores"].get(str(b), {})
             if not j:
                 continue
-            q = _mean(jcell["jpeg_q"].get(b))
+            q = _mean(jcell["jpeg_q"].get(str(b)))
             cells, deltas = [], []
-            for name, _flags in variants:
-                x = table.get((width, name), {}).get("scores", {}).get(b, {})
+            for v in variants:
+                name = v[0]
+                x = table.get((width, name), {}).get("scores", {}).get(str(b), {})
                 cells.append("%.0f (n=%d)" % (_mean(x), len(x)) if x else "no decode")
                 deltas += [j[k] - x[k] for k in x if k in j]
             lines.append("| %d px | %d B | %s | %.0f | %s | %s |" % (
@@ -369,12 +383,25 @@ def _summary(path, table, budgets, variants, widths, args, image_base=None):
                 " | ".join(cells),
                 ("%+.0f (n=%d)" % (sum(deltas) / len(deltas), len(deltas))) if deltas else "-"))
 
+    # the whole-file quality per distance: a prefix is only useful if the finished picture is
+    lines += ["", "Complete files at each distance — what the reader ends up seeing on screen:",
+              "", "| width | distance | size | score |", "|---|---|---|---|"]
+    for width in widths:
+        for v in variants:
+            name = v[0]
+            cell = table.get((width, name), {})
+            full = cell.get("scores", {}).get("full", {})
+            if full:
+                lines.append("| %d px | `%s` | %.0f KB | %.0f |" % (
+                    width, name, _mean(cell.get("full_kb", {})), _mean(full)))
+
     if image_base:
         lines += ["", "### What it looks like", "",
                   "Pairs at matched bytes: original, then JPEG and JXL at 2/4/8 KB. Every cell "
                   "is shown at 330 px, the size a reader sees."]
         for width in widths:
-            for name, _flags in variants:
+            for v in variants:
+                name = v[0]
                 if not table.get((width, name)):
                     continue
                 lines += ["", "**%d px, `%s`**" % (width, name), "",
