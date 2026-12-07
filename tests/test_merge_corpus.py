@@ -525,18 +525,53 @@ def test_parts_with_different_dictionaries_still_merge_into_readable_text(two_pa
     assert "Tiger" in text["Tiger"], "the recompressed part's text must survive too"
 
 
-def test_the_merged_corpus_carries_exactly_one_dictionary(two_parts, tmp_path):
+def test_differing_dictionaries_produce_a_corpus_without_one(two_parts, tmp_path):
+    """A dictionary is worth nothing at these segment sizes, and a mismatched one costs 16%.
+
+    Measured on real text: at 1.24 MB segments (what parts use) dict and no-dict compress
+    within 0.2%; a *wrong* dictionary costs 16%. Merge #6 shipped 14.4 GB of text where ~6.3 GB
+    was achievable, by recompressing two volumes with the third volume's dictionary. So when
+    parts disagree, merge now compresses without a dictionary and ships none — carrying a row
+    nothing was compressed with would only invite a reader to use the wrong one.
+    """
     _replace_dictionary(two_parts[0], seed=1)
     _replace_dictionary(two_parts[1], seed=9)
     out = tmp_path / "out"
     mc.merge(str(tmp_path), str(out), verbose=False)
-    # the dictionary travels with the segments it decodes, so it lives in the text file
     con = sqlite3.connect(str(out / "corpus-de-text.db"))
     try:
         names = [r[0] for r in con.execute("SELECT name FROM dict")]
     finally:
         con.close()
-    assert len(names) == 1, names
+    assert names == [], names
+
+
+def test_a_shared_dictionary_is_copied_verbatim(two_parts, tmp_path):
+    """When every part already speaks the same dictionary, merge must not decompress anything.
+
+    That is both the fastest path and the one that keeps the parts' own compression ratio: the
+    merged blobs are byte-identical to the part's.
+    """
+    _replace_dictionary(two_parts[0], seed=4)
+    _replace_dictionary(two_parts[1], seed=4)          # same dictionary in both parts
+    before = {}
+    for f in two_parts:
+        con = sqlite3.connect(f)
+        before[f] = [d for (_s, d) in con.execute("SELECT seg, data FROM md_seg ORDER BY seg")]
+        con.close()
+
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)
+
+    con = sqlite3.connect(str(out / "corpus-de-text.db"))
+    try:
+        merged = [d for (_s, d) in con.execute("SELECT seg, data FROM md_seg ORDER BY seg")]
+        names = [r[0] for r in con.execute("SELECT name FROM dict")]
+    finally:
+        con.close()
+    assert names == ["wiki:de"]
+    assert sorted(merged) == sorted(d for f in two_parts for d in before[f]), \
+        "verbatim copy must not recompress"
 
 
 def test_a_title_in_two_parts_leaves_no_hole_in_the_segment(tmp_path, monkeypatch):

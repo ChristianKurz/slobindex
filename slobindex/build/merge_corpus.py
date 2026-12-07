@@ -101,6 +101,18 @@ def _check_shard_set(files):
                 "corpus" % (vol, missing, total))
 
 
+def _dictionary_bytes_of(path) -> bytes:
+    """A part's raw dictionary (b"" when it has none) — read before merging, to decide policy."""
+    con = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    try:
+        row = con.execute("SELECT data FROM dict WHERE name LIKE 'wiki:%' LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return b""
+    finally:
+        con.close()
+    return row[0] if row else b""
+
+
 def _part_dictionary(con, schema: str):
     """A part's zstd dictionary (bytes), or None when it compressed without one."""
     try:
@@ -128,9 +140,20 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
     for lang, files in sorted(groups.items()):
         _check_shard_set(files)
         expected_segments = 0
-        target_dict = None       # the dictionary the merged file will carry
-        differing = 0            # parts whose dictionary had to be recompressed
+        # One dictionary or none. Measured on real text (level 12): a dictionary is worth 12%
+        # at 50 KB segments, 0.2% at 1.24 MB — which is what these parts use — and costs 4.5%
+        # at 4 MB. Applying one volume's dictionary to another volume's text costs 16%
+        # (0.341 vs 0.295), which is exactly what merge #6 did: 14.4 GB instead of ~6.3 GB.
+        # So: share it only when every part already does, otherwise compress without one.
+        dicts = {_dictionary_bytes_of(f) for f in files}
+        shared = len(dicts) == 1 and dicts != {b""}
+        target_dict = zstd.ZstdCompressionDict(dicts.pop()) if shared else None
+        differing = 0
         merge_threads = min(4, os.cpu_count() or 1)
+        if not shared and verbose:
+            print("%s: parts carry %d different dictionaries; merging without one (measured: "
+                  "a dictionary is worth nothing at this segment size, a mismatched one costs "
+                  "16%%)" % (lang, len(dicts)), flush=True)
         out = os.path.join(out_dir, "corpus-%s.db" % lang)
         con = sqlite3.connect(out)
         con.executescript("PRAGMA journal_mode=WAL;PRAGMA synchronous=OFF;")
@@ -189,10 +212,9 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
             # (measured: three parts, three different 112,640-byte dictionaries, one name) —
             # the merge would look healthy and the text would be silently wrong.
             part_dict = _part_dictionary(con, "w")
-            if target_dict is None:
-                target_dict = part_dict
-            elif _dict_bytes(part_dict) != _dict_bytes(target_dict):
+            if _dict_bytes(part_dict) != _dict_bytes(target_dict):
                 differing += 1
+            same_dict = _dict_bytes(part_dict) == _dict_bytes(target_dict)
             src = zstd.ZstdDecompressor(dict_data=part_dict) if part_dict \
                 else zstd.ZstdDecompressor()
             dst = zstd.ZstdCompressor(level=ZSTD_LEVEL, dict_data=target_dict,
@@ -214,12 +236,14 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                 per_seg.setdefault(row[6], []).append(row)
             kept_segments = 0
             dropped = 0
+            verbatim = 0
             for seg in sorted(per_seg):
                 blob = plain.get(seg)
                 if blob is None:
                     continue
                 buf = bytearray()          # not `out`: that is the output path
                 rows = []
+                kept_here = 0
                 for (key, slug, lg, vol, binx, item, _seg, off, ln, hb, mb_, pop) in per_seg[seg]:
                     if con.execute("SELECT 1 FROM articles WHERE key=?", (key,)).fetchone():
                         dropped += 1        # a title that already came from an earlier part
@@ -227,10 +251,18 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
                     rows.append((key, slug, lg, vol, binx, item, shift + kept_segments,
                                  len(buf), ln, hb, mb_, pop))
                     buf += blob[off:off + ln]
+                    kept_here += 1
                 if not rows:
                     continue
-                con.execute("INSERT INTO md_seg(seg, data) VALUES (?, ?)",
-                            (shift + kept_segments, dst.compress(bytes(buf))))
+                if same_dict and kept_here == len(per_seg[seg]):
+                    # the bytes are already in the merged file's dictionary and nothing was
+                    # dropped from this segment: copy it, do not decompress and compress again
+                    con.execute("INSERT INTO md_seg(seg, data) SELECT ?, data FROM w.md_seg"
+                                " WHERE seg=?", (shift + kept_segments, seg))
+                    verbatim += 1
+                else:
+                    con.execute("INSERT INTO md_seg(seg, data) VALUES (?, ?)",
+                                (shift + kept_segments, dst.compress(bytes(buf))))
                 con.executemany(
                     "INSERT INTO articles(%s) VALUES (%s)"
                     % (ARTICLES_SEL, ",".join("?" * len(ARTICLES_COLS))), rows)
@@ -257,6 +289,11 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
         # Nothing reads `pop` at query time, and reading an article costs the same at any
         # offset, so rewriting 5 M rows bought nothing and left dead pages to reclaim.
         stamp(con)
+        if not shared:
+            # nothing was compressed with it, so shipping a dictionary row would only invite a
+            # reader to use the wrong one
+            con.execute("DELETE FROM dict")
+            con.commit()
         # A title that appears in two parts keeps one article row, which can leave the
         # other part's segment with no articles at all. Drop those rather than ship bytes
         # nothing points at (and so that every segment tiles exactly).
