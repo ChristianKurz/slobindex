@@ -537,3 +537,38 @@ def test_the_merged_corpus_carries_exactly_one_dictionary(two_parts, tmp_path):
     finally:
         con.close()
     assert len(names) == 1, names
+
+
+def test_a_title_in_two_parts_leaves_no_hole_in_the_segment(tmp_path, monkeypatch):
+    """Merge #5 died on `seg 15577: 'Max Immelmann' starts at 1846881, expected 1834144`.
+
+    A title that appears in two parts keeps one article row, so the other copy is dropped —
+    but its bytes stayed in the segment, leaving a 12,737-byte gap that no article owns. The
+    tiling check is what caught it, and it is right to: a reader walking offsets would step
+    into text nobody indexed. Segments are now rebuilt from the surviving articles only.
+    """
+    from slobindex import segments
+
+    # the same title in both parts, with different lengths so a stale offset cannot hide
+    shared = "Bauhaus"
+    for part, extra in (("01", "kurz."), ("02", "und dies ist die längere Fassung.")):
+        titles = {shared: "Der Text ist %s" % extra}
+        monkeypatch.setattr(bc.slobread, "Slob", lambda p, t=titles: FakeSlob(
+            {k: page(k, v) for k, v in t.items()}))
+        bc.build(str(tmp_path / ("corpus-part-de-vol%s.db" % part)), ["fake.slob"], "de",
+                 verbose=False, jobs=1)
+
+    out = tmp_path / "out"
+    mc.merge(str(tmp_path), str(out), verbose=False)      # must not raise
+
+    con = core.open_corpus(str(out / "corpus-de.db"))
+    try:
+        n = con.execute("SELECT count(*) FROM articles").fetchone()[0]
+        text = segments.read_by_key(con, shared)
+        segs = con.execute("SELECT count(*) FROM md_seg").fetchone()[0]
+    finally:
+        con.close()
+    assert n == 1, "one row per title"
+    assert "Bauhaus" in text
+    assert "längere Fassung" not in text, "the dropped copy's bytes must be gone too"
+    assert segs == 1, "an empty segment for the dropped copy must not be shipped"

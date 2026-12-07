@@ -26,6 +26,7 @@ from .. import segments  # needs zstandard; imported here so a missing dependenc
 from ..build.markup import ZSTD_LEVEL
 from ..errors import BuildError  # fails at startup rather than mid-merge
 from ..schema import (
+    ARTICLES_COLS,
     ARTICLES_SEL,
     DOCS_SEL,  # single source of truth
     check_version,
@@ -180,16 +181,13 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
             # pointing at another part's bytes at their own offset — wrong article bodies,
             # and an FTS built from them would index the wrong text. Shift this part's
             # segments past everything already merged, and shift the articles with them.
-            expected_segments += con.execute(
-                "SELECT count(*) FROM w.md_seg").fetchone()[0]
             shift = con.execute(
                 "SELECT coalesce(max(seg), -1) + 1 FROM md_seg").fetchone()[0]
             # Each volume job trains its own zstd dictionary, so a part's segments can only
             # be decompressed with *that part's* dictionary. Copying the blobs and keeping
-            # one dictionary in the merged file would decode garbage for every other volume
-            # (measured: three parts, three different 112,640-byte dicts, one name) — the
-            # merge would look healthy and the text would be silently wrong. Recompress into
-            # the dictionary that the merged file will carry: the first part's.
+            # one dictionary in the merged file decodes garbage for every other volume
+            # (measured: three parts, three different 112,640-byte dictionaries, one name) —
+            # the merge would look healthy and the text would be silently wrong.
             part_dict = _part_dictionary(con, "w")
             if target_dict is None:
                 target_dict = part_dict
@@ -200,17 +198,47 @@ def merge(parts_dir: str, out_dir: str, verbose=True) -> dict:
             dst = zstd.ZstdCompressor(level=ZSTD_LEVEL, dict_data=target_dict,
                                       threads=merge_threads) if target_dict \
                 else zstd.ZstdCompressor(level=ZSTD_LEVEL, threads=merge_threads)
-            for seg, data in con.execute("SELECT seg, data FROM w.md_seg"):
-                plain = src.decompress(data, max_output_size=64 << 20)
+
+            # Rebuild the part's segments around the articles that survive deduplication.
+            # A title can appear in two parts (the merged corpus keeps one row), and leaving
+            # the dropped copy's bytes in place punches a hole no article owns — which the
+            # tiling check catches, rightly: 'Max Immelmann' started 12,737 bytes late in
+            # merge run #5. Compacting here also drops text that used to be shipped twice.
+            plain = {}
+            for seg, blob in con.execute("SELECT seg, data FROM w.md_seg"):
+                plain[seg] = src.decompress(blob, max_output_size=64 << 20)
+            per_seg: dict[int, list] = {}
+            for row in con.execute(
+                    "SELECT key, slug, lang, vol, bin, item, seg, off, len,"
+                    " html_bytes, md_bytes, pop FROM w.articles ORDER BY seg, off"):
+                per_seg.setdefault(row[6], []).append(row)
+            kept_segments = 0
+            dropped = 0
+            for seg in sorted(per_seg):
+                blob = plain.get(seg)
+                if blob is None:
+                    continue
+                buf = bytearray()          # not `out`: that is the output path
+                rows = []
+                for (key, slug, lg, vol, binx, item, _seg, off, ln, hb, mb_, pop) in per_seg[seg]:
+                    if con.execute("SELECT 1 FROM articles WHERE key=?", (key,)).fetchone():
+                        dropped += 1        # a title that already came from an earlier part
+                        continue
+                    rows.append((key, slug, lg, vol, binx, item, shift + kept_segments,
+                                 len(buf), ln, hb, mb_, pop))
+                    buf += blob[off:off + ln]
+                if not rows:
+                    continue
                 con.execute("INSERT INTO md_seg(seg, data) VALUES (?, ?)",
-                            (seg + shift, dst.compress(plain)))
+                            (shift + kept_segments, dst.compress(bytes(buf))))
+                con.executemany(
+                    "INSERT INTO articles(%s) VALUES (%s)"
+                    % (ARTICLES_SEL, ",".join("?" * len(ARTICLES_COLS))), rows)
+                kept_segments += 1
+            expected_segments += kept_segments
             if verbose:
-                print("%s: part %s recompressed into the merged dictionary"
-                      % (os.path.basename(f), os.path.basename(f)), flush=True)
-            con.execute(
-                "INSERT OR IGNORE INTO articles(%s)"
-                " SELECT key,slug,lang,vol,bin,item,seg+?,off,len,html_bytes,md_bytes,pop"
-                " FROM w.articles" % ARTICLES_SEL, (shift,))
+                print("%s: %d segment(s), %d duplicate article row(s) dropped"
+                      % (os.path.basename(f), kept_segments, dropped), flush=True)
             for t in ("refs", "aliases", "dict", "meta"):
                 con.execute("INSERT OR IGNORE INTO %s SELECT * FROM w.%s" % (t, t))
 
