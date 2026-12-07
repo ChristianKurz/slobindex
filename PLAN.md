@@ -417,6 +417,42 @@ than 5.24 M / 14, so 85 % is a floor and ~88 % is realistic; the 14-images-per-a
 from a 1,600-article slice. For scale, 40 GB is 4.5x the text corpus, and all 51 M images would
 still be ~390 GB — which is why the ladder ends at 85 % and the tail is fetch-on-demand.
 
+### Our own viewer, measured against aard2's feature list
+
+aard2's own README is the spec. It runs **an embedded local HTTP server** and renders articles in
+a WebView, loading remote content (images) according to a setting — so the architecture we need is
+the one it already has, and the question is only whether to patch it or replace it.
+
+| aard2 feature | who provides it for us | work |
+|---|---|---|
+| article rendering, in-article links | our server (markdown → HTML) | **done** |
+| lookup, case/diacritic-insensitive | our server (FTS5) | **done** |
+| math | KaTeX (currently from a CDN — must be vendored for offline) | small |
+| images: from a local DB, web fallback | our server | ~3 days with the plan below |
+| images: truncated preview, then grow | only our server can (libjxl via ctypes) | included above |
+| bookmarks, history, text size, fullscreen, scroll-to-top, share, theming | **the browser** | nothing |
+| volume-button scrolling, clipboard auto-paste | browser/none; nice-to-have | drop |
+| multiple dictionaries, reorder, activate | one corpus per language, chosen by URL | drop |
+| "when to load remote content" | a server setting (`--no-fetch`, Wi-Fi check) | tiny |
+| random article | one route | trivial |
+
+So implementing our own is **not** re-implementing aard2: roughly 40 % of its feature list is
+browser chrome we should never write, and the parts that matter — articles, search, math — exist.
+The one real piece is the image layer, and the reason to own the viewer is exactly that piece:
+serving a prefix, decoding it when the client cannot, fetching the remainder by range, storing it
+and falling back to the web are all *server* behaviours, and aard2's WebView can only be talked
+into the first and the last of them (it has no JPEG XL decoder on Android).
+
+What we drop, explicitly: dictionary management (one corpus per language), bookmarks/history UI
+(the browser has them), text-size slider, fullscreen toggle, scroll-to-top button, volume-button
+navigation, clipboard auto-paste, external-link long-tap sharing, Material You theming. What we
+must not drop: **vendoring KaTeX** — the page currently references jsDelivr, so formulas fail
+offline, which is the whole point of the corpus.
+
+Patch aard2 instead? Feasible for "complete images from a local DB, web fallback": its local
+server can answer `/img/<key>` from our SQLite. Not feasible for truncated previews without
+bundling libjxl (JNI), which is a bigger job than the server routes that do it in Python.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
