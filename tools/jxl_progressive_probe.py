@@ -126,6 +126,9 @@ def match_jpeg(png_path, target_bytes, out_png, quality_range=(1, 95)):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sample", default="tests/data/jxl-sample.json")
+    ap.add_argument("--keep-svg", action="store_true",
+                    help="include SVG-sourced images (default: skipped — line art is a "
+                         "different decision, see PLAN: keep the SVG when it is not much bigger)")
     ap.add_argument("--limit", type=int, default=6)
     ap.add_argument("--distances", default="4",
                     help="cjxl -d targets to compare, comma separated (higher = smaller)")
@@ -179,7 +182,14 @@ def main():
     if a.emit_dir:
         os.makedirs(a.emit_dir, exist_ok=True)
 
-    urls = json.load(open(a.sample))[: a.limit]
+    urls = json.load(open(a.sample))
+    if not a.keep_svg:
+        import re as _re
+
+        before = len(urls)
+        urls = [u for u in urls if not _re.search(r"\.svg", u, _re.I)]
+        print("skipped %d SVG-sourced image(s); %d remain" % (before - len(urls), len(urls)))
+    urls = urls[: a.limit]
     os.makedirs(a.cache, exist_ok=True)
     work = tempfile.mkdtemp()
     lib = jxl_prefix.load_library(None)
