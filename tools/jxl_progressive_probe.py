@@ -22,6 +22,8 @@ Measured per (width, settings, byte budget): does it decode, and how does it sco
     python3 tools/jxl_progressive_probe.py --limit 6 --out probe.json
 """
 import argparse
+import glob
+import io
 import json
 import os
 import subprocess
@@ -88,6 +90,37 @@ def encode(src, dst, distance, flags):
     return done.returncode == 0 and os.path.exists(dst)
 
 
+def match_jpeg(png_path, target_bytes, out_png, quality_range=(1, 95)):
+    """Encode a JPEG whose size lands on `target_bytes`, by bisecting quality.
+
+    The plan's q30 was a guess; the question is what the *same bytes* buy in each format. JPEG
+    size is monotonic in quality, so a bisection over q finds the setting, and the closest of
+    the sampled qualities wins.
+    """
+    from PIL import Image
+
+    im = Image.open(png_path).convert("RGB")
+    lo, hi = quality_range
+    best = None
+    while lo <= hi:
+        q = (lo + hi) // 2
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=q, optimize=True, progressive=True)
+        size = len(buf.getvalue())
+        if best is None or abs(size - target_bytes) < abs(best[1] - target_bytes):
+            best = (q, size, buf.getvalue())
+        if size == target_bytes:
+            break
+        if size < target_bytes:
+            lo = q + 1
+        else:
+            hi = q - 1
+    q, size, data = best
+    with open(out_png, "wb") as f:
+        f.write(data)
+    return q, size
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sample", default="tests/data/jxl-sample.json")
@@ -97,17 +130,12 @@ def main():
     ap.add_argument("--cache", default="jxl-sample")
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
     ap.add_argument("--budgets", default=",".join(map(str, BUDGETS)))
-    ap.add_argument("--jpeg-quality", type=int, default=30)
-    ap.add_argument("--cache-bust", default="1",
-                    help="appended to sheet URLs; raw.githubusercontent caches for minutes")
     ap.add_argument("--emit-dir", default=None,
-                    help="save the decoded prefixes and a contact sheet per cell here")
-    ap.add_argument("--summary-md", default=None,
-                    help="write a markdown report (for a GitHub job summary)")
+                    help="save every rendition and a paired contact sheet here")
+    ap.add_argument("--summary-md", default=None, help="markdown report for a job summary")
     ap.add_argument("--image-url-base", default=None,
-                    help="public base URL for the sheets, e.g. "
-                         "https://raw.githubusercontent.com/<repo>/jxl-visual — GitHub's job "
-                         "summary renders images from URLs only, never local files")
+                    help="public base URL for the sheets (GitHub summaries need URLs)")
+    ap.add_argument("--cache-bust", default="1", help="query string for the sheet URLs")
     a = ap.parse_args()
 
     from PIL import Image
@@ -119,9 +147,9 @@ def main():
     print("cjxl flags offered: %s"
           % ", ".join(f for f in ("--progressive", "--progressive_ac", "--progressive_dc",
                                   "--responsive") if f in help_text))
-    print("variants tried: %s\n" % ", ".join(n for n, _ in variants))
-    if not variants:
-        print("no progressive flags in this cjxl: a prefix cannot decode at all")
+    print("variants tried: %s\n" % ", ".join(n for n, _ in variants) or "(none)")
+    if a.emit_dir:
+        os.makedirs(a.emit_dir, exist_ok=True)
 
     urls = json.load(open(a.sample))[: a.limit]
     os.makedirs(a.cache, exist_ok=True)
@@ -129,9 +157,9 @@ def main():
     lib = jxl_prefix.load_library(None)
     jxl_prefix.bind(lib)
 
-    # rows: (width, variant) -> {budget: score|None}, plus the plan's baseline for comparison
-    table = {}
-    baselines = []
+    # (width, name) -> {"n", "total", "scores": {budget: [...]}, "jpeg_q": {budget: [...]}}
+    table: dict = {}
+    rows_done = 0
     for n, url in enumerate(urls, 1):
         for width in widths:
             src_file = fetch(jxl_prefix_at(url, width), a.cache)
@@ -145,244 +173,205 @@ def main():
                 continue
             png = os.path.join(work, "i%d-w%d.png" % (n, width))
             im.save(png, "PNG")
-
-            ref330 = im.resize((DISPLAY, max(1, round(DISPLAY * im.height / im.width))),
-                               Image.LANCZOS) if im.width != DISPLAY else im
+            ref330 = (im if im.width == DISPLAY
+                      else im.resize((DISPLAY, max(1, round(DISPLAY * im.height / im.width))),
+                                     Image.LANCZOS))
             ref_png = os.path.join(work, "i%d-w%d-ref.png" % (n, width))
             ref330.save(ref_png, "PNG")
-            # The reference itself (the widest source, downscaled to 330) and the plan: the
-            # 330px q30 rendition every comparison is priced against.
             if a.emit_dir:
-                os.makedirs(a.emit_dir, exist_ok=True)
-                ref330.save(os.path.join(a.emit_dir, "img%02d-orig.png" % n), "PNG")
-                if width == DISPLAY:
-                    ref330.save(os.path.join(a.emit_dir, "img%02d-plan-q%d.png"
-                                             % (n, a.jpeg_quality)), "PNG")
-            # The no-new-format option, at this width: JPEG q30 encoded from these pixels and
-            # then downscaled, which is what a srcset-based store would ship.
-            jq = os.path.join(work, "i%d-w%d-jpeg%d.png" % (n, width, a.jpeg_quality))
-            Image.open(png).convert("RGB").save(
-                jpg := jq + ".jpg", "JPEG", quality=a.jpeg_quality, optimize=True,
-                progressive=True)
-            jw = os.path.join(work, "i%d-w%d-jpeg%d-330.png" % (n, width, a.jpeg_quality))
-            Image.open(jpg).convert("RGB").resize(ref330.size, Image.LANCZOS).save(jw, "PNG")
-            jrow = table.setdefault((width, "jpeg%d" % a.jpeg_quality),
-                                    {"decodes": 0, "scores": {}, "total": 0, "n": 0})
-            jrow["n"] += 1
-            jrow["total"] += os.path.getsize(jpg)
-            jrow["scores"].setdefault(0, []).append(
-                jxl_prefix.score_value(ref_png, jw))
-            if a.emit_dir:
-                Image.open(jw).save(os.path.join(
-                    a.emit_dir, "img%02d-w%d-jpeg%d.png" % (n, width, a.jpeg_quality)), "PNG")
-            if width == DISPLAY:
-                baselines.append({"bytes": os.path.getsize(jpg),
-                                  "score": jrow["scores"][0][-1]})
+                ref330.save(os.path.join(a.emit_dir, "img%02d-w%d-orig.png" % (n, width)),
+                            "PNG")
+
+            # the same bytes, in JPEG: one per budget, downscaled to display size for scoring
+            for budget in budgets:
+                jpy = os.path.join(work, "i%d-w%d-jpeg%d.jpg" % (n, width, budget))
+                q, size = match_jpeg(png, budget, jpy)
+                disp = os.path.join(work, "i%d-w%d-jpeg%d-330.png" % (n, width, budget))
+                Image.open(jpy).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
+                    disp, "PNG")
+                jc = table.setdefault((width, "jpeg"), {"n": 0, "total": 0, "scores": {},
+                                                        "jpeg_q": {}})
+                jc["n"] += 1
+                jc["total"] += size
+                jc["scores"].setdefault(budget, []).append(
+                    jxl_prefix.score_value(ref_png, disp))
+                jc["jpeg_q"].setdefault(budget, []).append(q)
+                if a.emit_dir:
+                    Image.open(disp).save(os.path.join(
+                        a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png" % (n, width, budget, q)),
+                        "PNG")
 
             for name, flags in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
                 if not encode(png, jxl_file, a.distance, flags):
                     continue
                 data = open(jxl_file, "rb").read()
-                cell = table.setdefault((width, name), {"decodes": 0, "scores": {},
-                                                        "total": 0, "n": 0})
+                cell = table.setdefault((width, name), {"n": 0, "total": 0, "scores": {},
+                                                        "jpeg_q": {}})
                 cell["n"] += 1
                 cell["total"] += len(data)
-                hit = False
                 for budget in budgets:
                     if budget > len(data):
                         continue
-                    raw, size, note = jxl_prefix.decode_prefix(lib, data[:budget])
+                    raw, size_img, note = jxl_prefix.decode_prefix(lib, data[:budget])
                     if not raw:
                         continue
-                    hit = True
                     out = os.path.join(work, "i%d-w%d-%s-%d.png" % (n, width, name, budget))
                     small = out + "-330.png"
-                    jxl_prefix.to_png(raw, size, out)
-                    Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS) \
-                        .save(small, "PNG")
+                    jxl_prefix.to_png(raw, size_img, out)
+                    Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
+                        small, "PNG")
                     cell["scores"].setdefault(budget, []).append(
                         jxl_prefix.score_value(ref_png, small))
                     if a.emit_dir:
-                        # 330px, i.e. exactly what a reader would see
                         Image.open(small).save(os.path.join(
                             a.emit_dir, "img%02d-w%d-%s-%05dB.png"
                             % (n, width, name, budget)), "PNG")
-                if hit:
-                    cell["decodes"] += 1
+        rows_done += 1
         print("  %d/%d images" % (n, len(urls)), flush=True)
 
     print("\nmetric: %s" % jxl_prefix.metric_name())
-    print("=== how often a prefix decodes, by width and settings ===")
-    head = "  %-6s %-8s %-7s" % ("width", "flags", "size") + "".join("%9s" % b for b in budgets)
-    print(head)
-    for (width, name), cell in sorted(table.items()):
-        if not cell["n"]:
-            continue
-        print("  %-6d %-8s %5.0fKB " % (width, name, cell["total"] / max(cell["n"], 1) / 1024)
-              + "".join("%9s" % ("%d/%d" % (len(cell["scores"].get(b, [])), cell["n"]))
-                        for b in budgets))
-
-    if baselines:
-        base = sum(b["bytes"] for b in baselines) / len(baselines)
-        print("\n  plan (330px q%d): %.1f KB per image, scores %s"
-              % (a.jpeg_quality, base / 1024,
-                 ", ".join("%.1f" % b["score"] for b in baselines[:5])))
-    # The comparison the decision needs: at the plan's own byte count, best score available.
-    print("\n  best score at ~%.1f KB (the plan's size):" % (
-        sum(b["bytes"] for b in baselines) / max(len(baselines), 1) / 1024))
-    rows = []
-    for (width, name), cell in table.items():
+    print("=== matched bytes: JPEG (bisected quality) vs JXL prefix, same budget ===")
+    for width in sorted({w for (w, _n) in table}):
         for budget in budgets:
-            scores = cell["scores"].get(budget, [])
-            if scores:
-                rows.append((budget, width, name, sum(scores) / len(scores), len(scores)))
-    for budget, width, name, mean, k in sorted(rows)[:12]:
-        print("    %5d B  %4dpx %-8s mean score %6.2f  (%d of %d decoded)"
-              % (budget, width, name, mean, k, table[(width, name)]["n"]))
+            j = table.get((width, "jpeg"), {}).get("scores", {}).get(budget, [])
+            qs = table.get((width, "jpeg"), {}).get("jpeg_q", {}).get(budget, [])
+            line = "  %4dpx %6d B  JPEG q%-2s %6.1f  (%d/%d)" % (
+                width, budget, ("%.0f" % (sum(qs) / len(qs))) if qs else "-",
+                sum(j) / len(j) if j else float("nan"), len(j) or 0,
+                table.get((width, "jpeg"), {}).get("n", 0))
+            for name, _flags in variants:
+                js = table.get((width, name), {}).get("scores", {}).get(budget, [])
+                if js:
+                    line += "   | %-7s %6.1f (%d)" % (name, sum(js) / len(js), len(js))
+            print(line)
 
     if a.emit_dir:
-        _contact_sheets(a.emit_dir, table, budgets, len(urls), a.jpeg_quality)
+        _contact_sheets(a.emit_dir, table, budgets, len(urls), widths)
     if a.summary_md:
-        _summary(a.summary_md, table, budgets, baselines, variants, a, len(urls),
-                 image_base=a.image_url_base)
+        _summary(a.summary_md, table, budgets, variants, widths, a, image_base=a.image_url_base)
 
-    json.dump({"baselines": baselines,
-               "table": {"%d|%s" % k: {"decodes": v["decodes"], "n": v["n"],
-                                       "total": v["total"],
-                                       "scores": v["scores"]} for k, v in table.items()}},
+    json.dump({"table": {"%d|%s" % k: v for k, v in table.items()}},
               open(a.out, "w"), indent=1)
     print("\nwrote %s" % a.out)
 
 
-def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
-    """One sheet per (width, settings): rows are test images, columns are what to compare.
+def _find(pattern):
+    hits = sorted(glob.glob(pattern))
+    return hits[0] if hits else None
 
-    Column 1 is the plan being replaced (330 px q30). Column 2 is the no-new-format option at
-    this width — a JPEG q30 encoded from the same pixels and whole, not truncated — and the rest
-    are prefix budgets. Without that second column the sheets would only compare JXL to itself.
+
+def _contact_sheets(emit_dir, table, budgets, count, widths):
+    """One sheet per (width, settings): the original, then JPEG and JXL at matched bytes.
+
+    The comparison is per budget, side by side: the JPEG column is bisected to *that* size, so
+    each pair answers "at 2 KB, which is better" rather than comparing a guess (q30) against an
+    arbitrary prefix.
     """
     from PIL import Image, ImageDraw
 
     cell_w, cell_h, label_h = 330, 260, 18
-    columns = [("orig", "original"), ("jpeg", "JPEG q%d" % jpeg_quality)]
-    columns += [(str(b), "%d B prefix" % b) for b in budgets]
-
-    def cell_path(n, width, name, key):
-        if key == "orig":
-            return os.path.join(emit_dir, "img%02d-orig.png" % n)
-        if key == "jpeg":
-            # named for the JPEG cell, not for the JXL settings of the sheet being drawn
-            return os.path.join(emit_dir, "img%02d-w%d-jpeg%d.png"
-                                % (n, width, jpeg_quality))
-        return os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png" % (n, width, name, int(key)))
-
     made = 0
-    for (width, name), cell in sorted(table.items()):
-        if name.startswith("jpeg"):
-            continue                      # the JPEG rendition is a column, not a sheet
-        rows = [n for n in range(1, count + 1)
-                if any(os.path.exists(cell_path(n, width, name, str(b))) for b in budgets)]
-        if not rows:
+    for width in widths:
+        jcell = table.get((width, "jpeg"))
+        if not jcell:
             continue
-        # a budget larger than every encoded file leaves an "no image" column, which reads like
-        # a failure; keep only the budgets that at least one image actually reached
-        usable = [b for b in budgets
-                  if any(os.path.exists(cell_path(n, width, name, str(b))) for n in rows)]
-        # label every cell with its own score as well as its budget, so the sheet explains
-        # itself without a separate table
-        jpeg_score = cell_score(table, width, jpeg_quality)
-        columns = [("orig", "original"),
-                   ("jpeg", "%dpx JPEG q%d%s" % (width, jpeg_quality,
-                                                 " · %.0f" % jpeg_score if jpeg_score else ""))]
-        columns += [(str(b), _budget_label(b, cell)) for b in usable]
-        sheet = Image.new("RGB", (cell_w * len(columns), (cell_h + label_h) * len(rows)),
-                          "white")
-        draw = ImageDraw.Draw(sheet)
-        for r, n in enumerate(rows):
-            for c, (key, label) in enumerate(columns):
-                path = cell_path(n, width, name, key)
-                x, y = c * cell_w, r * (cell_h + label_h)
-                if os.path.exists(path):
-                    with Image.open(path) as im:
-                        sheet.paste(im.convert("RGB").resize((cell_w, cell_h), Image.LANCZOS),
-                                    (x, y))
-                else:
-                    draw.text((x + 8, y + cell_h // 2), "no image", fill="#999")
-                draw.text((x + 8, y + cell_h + 3), label, fill="black")
-        sheet.save(os.path.join(emit_dir, "sheet-w%d-%s.png" % (width, name)), "PNG")
-        made += 1
+        for (w, name), cell in sorted(table.items()):
+            if w != width or name == "jpeg":
+                continue
+            def img_path(n, kind, budget=None, _w=width, _name=name):
+                if kind == "orig":
+                    return _find(os.path.join(emit_dir, "img%02d-w%d-orig.png" % (n, _w)))
+                if kind == "jpeg":
+                    return _find(os.path.join(emit_dir, "img%02d-w%d-jpeg-%05dB-q*.png"
+                                              % (n, _w, budget)))
+                return _find(os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png"
+                                          % (n, _w, _name, budget)))
+
+            usable = [b for b in budgets
+                      if any(img_path(n, "jpeg", b) or img_path(n, "jxl", b)
+                             for n in range(1, count + 1))]
+            if not usable:
+                continue
+            rows = [n for n in range(1, count + 1)
+                    if any(img_path(n, "orig") or img_path(n, "jpeg", b) or img_path(n, "jxl", b)
+                           for b in usable)]
+            if not rows:
+                continue
+            columns = [("orig", None, "original")]
+            for b in usable:
+                (jcell["jpeg_q"].get(b) or [None])[0]
+                jscore = _mean(jcell["scores"].get(b))
+                columns.append(("jpeg", b, "JPEG ~%dK%s%s"
+                                % (b // 1024,
+                                   " q%.0f" % (sum(jcell["jpeg_q"][b]) / len(jcell["jpeg_q"][b]))
+                                   if jcell["jpeg_q"].get(b) else "",
+                                   " · %.0f" % jscore if jscore is not None else "")))
+                xscore = _mean(cell["scores"].get(b))
+                columns.append(("jxl", b, "JXL %dK%s"
+                                % (b // 1024,
+                                   " · %.0f" % xscore if xscore is not None else "")))
+            sheet = Image.new("RGB", (cell_w * len(columns),
+                                      (cell_h + label_h) * len(rows)), "white")
+            draw = ImageDraw.Draw(sheet)
+            for r, n in enumerate(rows):
+                for c, (kind, budget, label) in enumerate(columns):
+                    path = img_path(n, kind, budget)
+                    x, y = c * cell_w, r * (cell_h + label_h)
+                    if path:
+                        with Image.open(path) as im:
+                            sheet.paste(im.convert("RGB").resize((cell_w, cell_h),
+                                                                 Image.LANCZOS), (x, y))
+                    else:
+                        draw.text((x + 8, y + cell_h // 2), "no image", fill="#999")
+                    draw.text((x + 8, y + cell_h + 3), label, fill="black")
+            sheet.save(os.path.join(emit_dir, "sheet-%dpx-%s.png" % (width, name)), "PNG")
+            made += 1
     print("\n%d contact sheet(s) in %s" % (made, emit_dir))
 
 
-def _budget_label(budget, cell):
-    got = cell["scores"].get(budget) or []
-    mean = sum(got) / len(got) if got else None
-    return "%d B · %.0f" % (budget, mean) if mean is not None else "%d B" % budget
+def _mean(values):
+    values = values or []
+    return sum(values) / len(values) if values else None
 
 
-def cell_score(table, width, jpeg_quality):
-    """Mean score of the JPEG cell at this width, for labelling."""
-    cell = table.get((width, "jpeg%d" % jpeg_quality))
-    got = (cell["scores"].get(0) or []) if cell else []
-    return sum(got) / len(got) if got else None
-
-
-def table_width(table):
-    """The width the first non-JPEG cell was measured at (all of a run's widths are the same)."""
-    for (width, name) in sorted(table):
-        if not name.startswith("jpeg"):
-            return width
-    return DISPLAY
-
-
-def _summary(path, table, budgets, baselines, variants, args, count, image_base=None):
-    """Markdown for $GITHUB_STEP_SUMMARY: the numbers, then the pictures themselves."""
-    lines = ["## JPEG XL prefixes: quality at a byte budget", ""]
-    base = (sum(b["bytes"] for b in baselines) / len(baselines)) if baselines else 0
-    lines += ["Plan being replaced: **330 px JPEG q%d**, %.1f KB per image." % (
-        args.jpeg_quality, base / 1024), ""]
-    lines += ["Cells are `decoded/total` images, then the mean %s (higher is better; ~90 reads "
-              "as visually indistinguishable). JPEG rows are whole files, not prefixes."
-              % jxl_prefix.metric_name(), ""]
-    lines += ["| width | encoding | file | " + " | ".join("%d B" % b for b in budgets) + " |",
-              "|" + "---|" * (3 + len(budgets))]
-
-    for width in sorted({w for (w, _n) in table}):
-        for name in sorted(n for (w, n) in table if w == width):
-            cell = table[(width, name)]
-            size_kb = cell["total"] / max(cell["n"], 1) / 1024
-            if name.startswith("jpeg"):
-                got = cell["scores"].get(0, [])
-                mean = sum(got) / max(len(got), 1)
-                lines.append("| %d px | JPEG q%d | %.1f KB, score %.0f | %s |"
-                             % (width, args.jpeg_quality, size_kb, mean,
-                                " | ".join("" for _ in budgets)))
-                continue
-            shown = []
-            for b in budgets:
-                got = cell["scores"].get(b, [])
-                shown.append("%d/%d%s" % (len(got), cell["n"],
-                                          ("=%.0f" % (sum(got) / len(got))) if got else ""))
-            lines.append("| %d px | JXL `%s` | %.0f KB | %s |"
-                         % (width, name, size_kb, " | ".join(shown)))
+def _summary(path, table, budgets, variants, widths, args, image_base=None):
+    """Markdown for $GITHUB_STEP_SUMMARY: matched-size numbers, then the pictures."""
+    lines = ["## Same bytes, different formats", "",
+             "Each row is one byte budget. The JPEG column is **bisected to that exact size** "
+             "(quality chosen per image), so the comparison is like-for-like; the JXL column is "
+             "a prefix of a progressive file cut at the same budget. Mean %s, higher is better "
+             "(~90 reads as visually indistinguishable)." % jxl_prefix.metric_name(), ""]
+    lines += ["| width | budget | JPEG q | JPEG score | " + " | ".join(n for n, _ in variants) + " |",
+              "|" + "---|" * (4 + len(variants))]
+    for width in widths:
+        jcell = table.get((width, "jpeg"))
+        if not jcell:
+            continue
+        for b in budgets:
+            qs = jcell["jpeg_q"].get(b) or []
+            jscore = _mean(jcell["scores"].get(b))
+            cells = []
+            for name, _flags in variants:
+                xs = _mean(table.get((width, name), {}).get("scores", {}).get(b))
+                cells.append("%.0f" % xs if xs is not None else "no decode")
+            lines.append("| %d px | %d B | %s | %s | %s |" % (
+                width, b, ("%.0f" % (sum(qs) / len(qs))) if qs else "-",
+                ("%.0f" % jscore) if jscore is not None else "-", " | ".join(cells)))
 
     if image_base:
         lines += ["", "### What it looks like", "",
-                  "Rows are the test images. Columns are the original (the widest source, "
-                  "downscaled to 330 px), a JPEG q30 of the same width, and each prefix budget "
-                  "— all shown at the size a reader sees."]
-        for (width, name) in sorted(table):
-            if name.startswith("jpeg") or not table[(width, name)]["scores"]:
-                continue
-            lines += ["", "**%d px, `%s`**" % (width, name), "",
-                      "![sheet](%s/sheet-w%d-%s.png?%s)"
-                      % (image_base.rstrip("/"), width, name, args.cache_bust or "1")]
+                  "Pairs at matched bytes: original, then JPEG and JXL at 2/4/8 KB. Every cell "
+                  "is shown at 330 px, the size a reader sees."]
+        for width in widths:
+            for name, _flags in variants:
+                if not table.get((width, name)):
+                    continue
+                lines += ["", "**%d px, `%s`**" % (width, name), "",
+                          "![sheet](%s/sheet-%dpx-%s.png?%s)"
+                          % (image_base.rstrip("/"), width, name, args.cache_bust or "1")]
     else:
-        lines += ["", "### Looking at it yourself", "",
-                  "The artifact `jxl-visual` holds one contact sheet per width/settings cell."]
-    lines += ["", "Individual frames are kept too, named "
-                  "`img<NN>-w<width>-<flags>-<bytes>B.png` (or `-jpeg<Q>.png`)."]
+        lines += ["", "The artifact `jxl-visual` holds the sheets."]
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote %s" % path)

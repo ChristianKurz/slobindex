@@ -203,49 +203,50 @@ def test_rebuild_index_changes_what_the_fts_can_find(tmp_path):
     assert narrow["recall@10"] < 0.1, "and is exactly what the 800-character index lacks"
 
 
-def test_contact_sheet_shows_original_jpeg_and_prefixes(tmp_path):
-    """Columns are: the original, a JPEG q30, then each prefix budget — with real pixels.
+def test_sheet_pairs_jpeg_and_jxl_at_matched_bytes(tmp_path):
+    """Columns are the original, then JPEG and JXL side by side at each byte budget.
 
-    Two bugs this catches, both seen in a real run: the JPEG column looked for a file named
-    after the *JXL settings* of the sheet (so it always rendered "no image"), and there was no
-    original column at all, which made it impossible to judge what the plan already costs.
+    The pairing is the point: q30 was a guess, so the JPEG is bisected to the budget the JXL
+    prefix is cut at. A path bug in an earlier version made the JPEG column render "no image"
+    for every row, which looked like missing data rather than a naming mistake — hence the
+    pixel check below.
     """
     from PIL import Image
 
     probe = _load("jxl_progressive_probe")
-    colours = {"orig": (230, 225, 220), "jpeg": (180, 175, 170),
-               "2000": (101, 110, 120), "8000": (102, 110, 120)}
+    colours = {"orig": (230, 225, 220), "jpeg": (180, 175, 170), "jxl": (120, 130, 140)}
     for n in (1, 2):
         Image.new("RGB", (330, 240), colours["orig"]).save(
-            str(tmp_path / ("img%02d-orig.png" % n)))
-        Image.new("RGB", (330, 240), colours["jpeg"]).save(
-            str(tmp_path / ("img%02d-w500-jpeg30.png" % n)))
-        for b in ("2000", "8000"):
-            Image.new("RGB", (330, 240), colours[b]).save(
-                str(tmp_path / ("img%02d-w500-p-%05dB.png" % (n, int(b)))))
+            str(tmp_path / ("img%02d-w500-orig.png" % n)))
+        for b in (2000, 8000):
+            Image.new("RGB", (330, 240), colours["jpeg"]).save(
+                str(tmp_path / ("img%02d-w500-jpeg-%05dB-q7.png" % (n, b))))
+            Image.new("RGB", (330, 240), colours["jxl"]).save(
+                str(tmp_path / ("img%02d-w500-p-%05dB.png" % (n, b))))
 
-    table = {(500, "jpeg30"): {"n": 2, "total": 9000, "scores": {0: [47.0, 48.0]}},
-             (500, "p"): {"n": 2, "total": 16000,
-                          "scores": {2000: [11.0, 12.0], 8000: [55.0]}}}
-    probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2, 30)
+    table = {(500, "jpeg"): {"n": 2, "total": 20000, "jpeg_q": {2000: [3, 4], 8000: [11, 12]},
+                             "scores": {2000: [9.0, 10.0], 8000: [45.0, 46.0]}},
+             (500, "p"): {"n": 2, "total": 16000, "jpeg_q": {},
+                          "scores": {2000: [11.0, 12.0], 8000: [55.0, 54.0]}}}
+    probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2, [500])
 
-    with Image.open(tmp_path / "sheet-w500-p.png") as sheet:
-        assert sheet.width == 330 * 4
-        for column, key in enumerate(("orig", "jpeg", "2000", "8000")):
-            # the corner of each cell must be that column's image, not the "no image" grey
-            assert sheet.getpixel((column * 330 + 8, 8)) == colours[key], key
+    with Image.open(tmp_path / "sheet-500px-p.png") as sheet:
+        # original, then (jpeg, jxl) per budget
+        assert sheet.width == 330 * 5
+        for column, key in enumerate(("orig", "jpeg", "jxl", "jpeg", "jxl")):
+            assert sheet.getpixel((column * 330 + 8, 8)) == colours[key], column
 
 
-def test_summary_counts_and_points_at_the_pictures(tmp_path):
+def test_summary_compares_at_matched_sizes(tmp_path):
     probe = _load("jxl_progressive_probe")
-    table = {(330, "jpeg30"): {"n": 2, "total": 18000, "scores": {0: [47.0, 48.0]}},
-             (330, "p"): {"n": 2, "total": 16000, "scores": {2000: [11.0, 12.0],
-                                                           8000: [55.0]}}}
+    table = {(330, "jpeg"): {"n": 2, "total": 18000, "jpeg_q": {2000: [3, 3], 8000: [11, 12]},
+                             "scores": {2000: [9.0, 10.0], 8000: [45.0, 46.0]}},
+             (330, "p"): {"n": 2, "total": 16000, "jpeg_q": {},
+                          "scores": {2000: [11.0, 12.0], 8000: [55.0, 54.0]}}}
     md = tmp_path / "summary.md"
-    probe._summary(str(md), table, (2000, 8000), [{"bytes": 9000, "score": 47.5}], (),
-                   type("A", (), {"jpeg_quality": 30, "cache_bust": "1"})(), 2,
+    probe._summary(str(md), table, (2000, 8000), (("p", ()),), [330],
+                   type("A", (), {"cache_bust": "1"})(),
                    image_base="https://raw.githubusercontent.com/o/r/jxl-visual")
     text = md.read_text()
-    assert "1/2=55" in text                    # decoded count and mean per cell
-    assert "JPEG q30" in text and "whole file" in text.lower()
-    assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-w330-p.png?1)" in text
+    assert "| 330 px | 2000 B | 3 | 10 | 12 |" in text       # q, JPEG score, JXL score
+    assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-330px-p.png?1)" in text
