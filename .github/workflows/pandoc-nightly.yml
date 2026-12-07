@@ -168,6 +168,60 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: A random sample, not the alphabetically first slice
+        env:
+          PANDOC_DIR: ${{ steps.nightly.outputs.dir }}
+        run: |
+          set -euo pipefail
+          PATH="$PANDOC_DIR:$PATH" python3 - <<'PY'
+          """Convert ~1000 articles drawn at random from the live wiki.
+
+          The slice above is the first 8 MB of the dump: alphabetically early, and the same
+          articles every run. Random ones are what tell us the nightly handles the corpus as a
+          whole rather than the part that happens to parse.
+          """
+          import json, sys, urllib.parse, urllib.request
+
+          sys.path.insert(0, ".")
+          from slobindex.build import wikitext
+
+          API = "https://de.wikipedia.org/w/api.php"
+          UA = {"User-Agent": "slobindex-ci/1.0"}
+
+          def api(**p):
+              p.update(format="json", formatversion="2")
+              with urllib.request.urlopen(urllib.request.Request(
+                      API + "?" + urllib.parse.urlencode(p), headers=UA), timeout=60) as r:
+                  return json.load(r)
+
+          total = failed = 0
+          bad = []
+          for _batch in range(20):
+              try:
+                  pages = api(action="query", generator="random", grnnamespace="0",
+                              grnlimit="50", prop="revisions", rvprop="content",
+                              rvslots="main")["query"]["pages"]
+              except Exception as e:
+                  print("  api: %s" % type(e).__name__)
+                  continue
+              for page in pages:
+                  rev = page.get("revisions", [{}])[0].get("slots", {}).get("main", {})
+                  text = rev.get("content")
+                  if not text:
+                      continue
+                  total += 1
+                  md, err = wikitext.convert(text)
+                  if err:
+                      failed += 1
+                      bad.append((page["title"], err.splitlines()[0][:70]))
+          print("random articles %d, conversion failures %d" % (total, failed))
+          for title, err in bad[:10]:
+              print("   %-46r %s" % (title[:46], err))
+          if failed:
+              print("::error::%d of %d random articles fail to convert" % (failed, total))
+              sys.exit(1)
+          PY
+
       - name: Where the upstream fixes stand
         env:
           PANDOC_DIR: ${{ steps.nightly.outputs.dir }}
