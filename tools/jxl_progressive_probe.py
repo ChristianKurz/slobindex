@@ -245,14 +245,14 @@ def main():
         if not jcell:
             continue
         for budget in budgets:
-            j = jcell["scores"].get(budget, {})
-            q = jcell["jpeg_q"].get(budget, {})
+            j = jcell["scores"].get(str(budget), {})
+            q = jcell["jpeg_q"].get(str(budget), {})
             if not j:
                 continue
             line = "  %4dpx %6d B  JPEG q%-3s %6.1f" % (
                 width, budget, "%.0f" % (sum(q.values()) / len(q)), _mean(j))
             for name, _flags in variants:
-                x = table.get((width, name), {}).get("scores", {}).get(budget, {})
+                x = table.get((width, name), {}).get("scores", {}).get(str(budget), {})
                 paired = [j[k] - x[k] for k in x if k in j]
                 if paired:
                     line += "  | %-6s %6.1f (n=%d, JPEG-JXL %+.0f)" % (

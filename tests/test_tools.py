@@ -281,3 +281,15 @@ def test_the_json_report_is_serialisable(tmp_path, monkeypatch):
                           "full_kb": v["full_kb"]} for k, v in table.items()}
     _json.dump({"table": safe}, open(out, "w"), indent=1)
     assert _json.load(open(out))["table"]["330|d4"]["images"] == [1, 2]
+
+
+def test_the_probe_keys_are_strings_everywhere(tmp_path):
+    """Budget keys are strings; three loops looked them up with ints and printed nothing.
+
+    The console table came out with a header and no rows while the summary worked — a silent
+    disagreement about key types between the two renderers.
+    """
+    src = (ROOT / "tools/jxl_progressive_probe.py").read_text()
+    for bad in ('["scores"].get(budget', '["jpeg_q"].get(budget',
+                '"scores", {}).get(budget'):
+        assert bad not in src, bad
