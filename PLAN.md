@@ -250,6 +250,28 @@ complete 330 px q30 JPEG delivers at 9 KB, the prefix needs 16-25 KB. The byte b
 on the LF pass of an image the reader is not going to get, which is the exact opposite of what
 "spend bytes on pixels" wants.
 
+**Every progressive knob, and three widths (second pass).** `-p` alone is the mildest mode, so
+the matrix tried the others too, at 330/500/960 px, cutting each file at 2/4/8/16 KB. Mean
+SSIMULACRA2 per cell, with how many of six images decoded:
+
+| width | cjxl flags | whole file | 2 KB | 4 KB | 8 KB | 16 KB |
+|---|---|---|---|---|---|---|
+| 330 | `-p` | 8 KB | 3/6 (−25) | 4/6 (−34) | 4/6 (**26**) | — |
+| 330 | `-p --progressive_ac` | 8 KB | byte-identical to `-p` | | | |
+| 330 | `-p --progressive_dc 2` | 10 KB | 1/6 (−638) | 2/6 (−209) | 3/6 (−122) | 2/6 (−1) |
+| 500 | `-p` | 16 KB | 1/6 (64) | 4/6 (20) | 4/6 (−5) | 4/6 (**40**) |
+| 960 | `-p` | 34 KB | 0/6 | 0/6 | 2/6 (32) | 4/6 (**19**) |
+
+against the plan's 330 px q30 renditions, which score 46-83 (mean ~64) at 6.8-10.4 KB.
+
+- `--progressive_ac` produces **byte-identical files** at lossy distances: it only applies to
+  the lossless/modular path, so there is nothing to gain there.
+- `--progressive_dc` is *worse*, not better: separate DC frames give a very coarse image very
+  early, but a flush taken mid-DC-frame is not a half-quality image, it is a wrong one
+  (scores down to −638). Whatever djxl's partial mode does with DC frames, our flush does not.
+- Smaller images do not rescue it either: at 330 px the whole file is ~8 KB, so the "prefix" is
+  already nearly complete and still averages 26 against 64.
+
 So: **no prefix shipping.** One complete rendition per image, fetched or upgraded on demand —
 which is the original on-demand design, now with a measurement behind it instead of a hunch.
 The tools stay (`tools/jxl_prefix.py`, `tools/jxl_progressive_probe.py`) because they answer the
