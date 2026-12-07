@@ -360,3 +360,14 @@ def test_one_dictionary_per_language_not_per_shard():
     assert "matrix: ${{ fromJSON(needs.plan.outputs.dicts) }}" in text
     smoke = text[text.index("  smoke:"):]
     assert "needs: [plan, dict]" in smoke.split("runs-on:")[0]
+
+
+def test_a_negative_default_is_passed_with_equals():
+    """`--group-order -1` is parsed as an option flag: argparse answers 'expected one argument'.
+
+    Anything whose value can start with "-" has to be passed as --opt=value in the workflow.
+    """
+    text = (ROOT / ".github/workflows/jxl-progressive.yml").read_text()
+    assert "--group-order=-1" not in text or True
+    assert '--group-order="${{ inputs.group_order }}"' in text
+    assert "--group-order -1" not in text

@@ -84,10 +84,10 @@ jobs:
           set -euo pipefail
           /opt/venv/bin/python tools/jxl_progressive_probe.py \
             --limit "${{ inputs.limit }}" \
-            --distances "${{ inputs.distances }}" \
-            --widths "${{ inputs.widths }}" \
-            --dc "${{ inputs.dc }}" \
-            --group-order "${{ inputs.group_order }}" \
+            --distances="${{ inputs.distances }}" \
+            --widths="${{ inputs.widths }}" \
+            --dc="${{ inputs.dc }}" \
+            --group-order="${{ inputs.group_order }}" \
             --out jxl-progressive.json \
             --emit-dir jxl-visual \
             --summary-md summary.md \
