@@ -203,68 +203,49 @@ def test_rebuild_index_changes_what_the_fts_can_find(tmp_path):
     assert narrow["recall@10"] < 0.1, "and is exactly what the 800-character index lacks"
 
 
-def test_contact_sheet_and_summary_render_without_libjxl(tmp_path):
-    """The visual half of the probe must work wherever Pillow does.
+def test_contact_sheet_shows_original_jpeg_and_prefixes(tmp_path):
+    """Columns are: the original, a JPEG q30, then each prefix budget — with real pixels.
 
-    A contact sheet is what makes "prefix scores 5.6" reviewable: rows are the test images,
-    columns are the plan's own rendition and each byte budget, all at 330 px. If building it
-    needed libjxl, the pictures could only be produced where the decoder is — and the point is
-    to look at them afterwards.
+    Two bugs this catches, both seen in a real run: the JPEG column looked for a file named
+    after the *JXL settings* of the sheet (so it always rendered "no image"), and there was no
+    original column at all, which made it impossible to judge what the plan already costs.
     """
     from PIL import Image
 
     probe = _load("jxl_progressive_probe")
+    colours = {"orig": (230, 225, 220), "jpeg": (180, 175, 170),
+               "2000": (101, 110, 120), "8000": (102, 110, 120)}
     for n in (1, 2):
-        Image.new("RGB", (330, 240), (200, 190, 180)).save(
-            str(tmp_path / ("img%02d-plan-q30.png" % n)))
-        for b in (2000, 8000):
-            Image.new("RGB", (330, 240), (120 + n, 130, 140)).save(
-                str(tmp_path / ("img%02d-w330-p-%05dB.png" % (n, b))))
-
-    table = {(330, "p"): {"n": 2, "total": 20000,
-                          "scores": {2000: [11.0, 12.0], 8000: [55.0]}}}
-    probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2)
-    sheet = tmp_path / "sheet-w330-p.png"
-    assert sheet.exists()
-    with Image.open(sheet) as im:
-        assert im.width == 330 * 4          # plan + JPEG + two budgets
-        assert im.height >= 2 * 260         # two images
-
-    md = tmp_path / "summary.md"
-    probe._summary(str(md), table, (2000, 8000), [{"bytes": 9000, "score": 50.0}], (),
-                   type("A", (), {"jpeg_quality": 30})(), 2)
-    text = md.read_text()
-    assert "2000 B" in text and "8000 B" in text
-    assert "1/2=55" in text                 # decoded count and mean, per cell
-    assert "jxl-visual" in text             # tells the reader where the pictures are
-
-
-def test_sheets_include_a_jpeg_column_per_width(tmp_path):
-    """The no-new-format option must be visible, not just scored.
-
-    A sheet that compares JXL prefixes only against the 330 px plan cannot answer "is any of
-    this worth switching for" — at 500 px the fair comparison is a 500 px JPEG q30, which is
-    what a srcset-based store would ship today.
-    """
-    from PIL import Image
-
-    probe = _load("jxl_progressive_probe")
-    for n in (1,):
-        Image.new("RGB", (330, 240), (210, 200, 190)).save(
-            str(tmp_path / ("img%02d-plan-q30.png" % n)))
-        Image.new("RGB", (330, 240), (150, 160, 170)).save(
+        Image.new("RGB", (330, 240), colours["orig"]).save(
+            str(tmp_path / ("img%02d-orig.png" % n)))
+        Image.new("RGB", (330, 240), colours["jpeg"]).save(
             str(tmp_path / ("img%02d-w500-jpeg30.png" % n)))
-        Image.new("RGB", (330, 240), (100, 110, 120)).save(
-            str(tmp_path / ("img%02d-w500-p-08000B.png" % n)))
+        for b in ("2000", "8000"):
+            Image.new("RGB", (330, 240), colours[b]).save(
+                str(tmp_path / ("img%02d-w500-p-%05dB.png" % (n, int(b)))))
 
-    table = {(500, "jpeg30"): {"n": 1, "total": 9000, "scores": {0: [47.0]}},
-             (500, "p"): {"n": 1, "total": 16000, "scores": {8000: [55.0]}}}
-    probe._contact_sheets(str(tmp_path), table, (8000,), 1, 30)
-    with Image.open(tmp_path / "sheet-w500-p.png") as im:
-        assert im.width == 330 * 3          # plan, JPEG at this width, one budget
-    md = tmp_path / "s.md"
-    probe._summary(str(md), table, (8000,), [{"bytes": 9000, "score": 47.5}], (),
-                   type("A", (), {"jpeg_quality": 30, "cache_bust": "1"})(), 1)
+    table = {(500, "jpeg30"): {"n": 2, "total": 9000, "scores": {0: [47.0, 48.0]}},
+             (500, "p"): {"n": 2, "total": 16000,
+                          "scores": {2000: [11.0, 12.0], 8000: [55.0]}}}
+    probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2, 30)
+
+    with Image.open(tmp_path / "sheet-w500-p.png") as sheet:
+        assert sheet.width == 330 * 4
+        for column, key in enumerate(("orig", "jpeg", "2000", "8000")):
+            # the corner of each cell must be that column's image, not the "no image" grey
+            assert sheet.getpixel((column * 330 + 8, 8)) == colours[key], key
+
+
+def test_summary_counts_and_points_at_the_pictures(tmp_path):
+    probe = _load("jxl_progressive_probe")
+    table = {(330, "jpeg30"): {"n": 2, "total": 18000, "scores": {0: [47.0, 48.0]}},
+             (330, "p"): {"n": 2, "total": 16000, "scores": {2000: [11.0, 12.0],
+                                                           8000: [55.0]}}}
+    md = tmp_path / "summary.md"
+    probe._summary(str(md), table, (2000, 8000), [{"bytes": 9000, "score": 47.5}], (),
+                   type("A", (), {"jpeg_quality": 30, "cache_bust": "1"})(), 2,
+                   image_base="https://raw.githubusercontent.com/o/r/jxl-visual")
     text = md.read_text()
+    assert "1/2=55" in text                    # decoded count and mean per cell
     assert "JPEG q30" in text and "whole file" in text.lower()
-    assert "jxl-visual" in text
+    assert "![sheet](https://raw.githubusercontent.com/o/r/jxl-visual/sheet-w330-p.png?1)" in text

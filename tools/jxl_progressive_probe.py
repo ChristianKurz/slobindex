@@ -150,11 +150,14 @@ def main():
                                Image.LANCZOS) if im.width != DISPLAY else im
             ref_png = os.path.join(work, "i%d-w%d-ref.png" % (n, width))
             ref330.save(ref_png, "PNG")
-            # The plan: the 330px q30 rendition every comparison is priced against.
-            if a.emit_dir and width == DISPLAY:
+            # The reference itself (the widest source, downscaled to 330) and the plan: the
+            # 330px q30 rendition every comparison is priced against.
+            if a.emit_dir:
                 os.makedirs(a.emit_dir, exist_ok=True)
-                ref330.save(os.path.join(a.emit_dir, "img%02d-plan-q%d.png"
-                                         % (n, a.jpeg_quality)), "PNG")
+                ref330.save(os.path.join(a.emit_dir, "img%02d-orig.png" % n), "PNG")
+                if width == DISPLAY:
+                    ref330.save(os.path.join(a.emit_dir, "img%02d-plan-q%d.png"
+                                             % (n, a.jpeg_quality)), "PNG")
             # The no-new-format option, at this width: JPEG q30 encoded from these pixels and
             # then downscaled, which is what a srcset-based store would ship.
             jq = os.path.join(work, "i%d-w%d-jpeg%d.png" % (n, width, a.jpeg_quality))
@@ -262,15 +265,17 @@ def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
     from PIL import Image, ImageDraw
 
     cell_w, cell_h, label_h = 330, 260, 18
-    columns = [("plan", "plan 330px q%d" % jpeg_quality),
-               ("jpeg", "%dpx JPEG q%d" % (table_width(table), jpeg_quality))]
+    columns = [("orig", "original"),
+               ("jpeg", "JPEG q%d, %dpx" % (jpeg_quality, table_width(table)))]
     columns += [(str(b), "%d B prefix" % b) for b in budgets]
 
     def cell_path(n, width, name, key):
-        if key == "plan":
-            return os.path.join(emit_dir, "img%02d-plan-q%d.png" % (n, jpeg_quality))
+        if key == "orig":
+            return os.path.join(emit_dir, "img%02d-orig.png" % n)
         if key == "jpeg":
-            return os.path.join(emit_dir, "img%02d-w%d-%s.png" % (n, width, name))
+            # named for the JPEG cell, not for the JXL settings of the sheet being drawn
+            return os.path.join(emit_dir, "img%02d-w%d-jpeg%d.png"
+                                % (n, width, jpeg_quality))
         return os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png" % (n, width, name, int(key)))
 
     made = 0
@@ -341,8 +346,9 @@ def _summary(path, table, budgets, baselines, variants, args, count, image_base=
 
     if image_base:
         lines += ["", "### What it looks like", "",
-                  "Rows are the test images; columns are the plan (330 px q30), a JPEG q30 of "
-                  "the same width, and each prefix budget. All at 330 px — reader size."]
+                  "Rows are the test images. Columns are the original (the widest source, "
+                  "downscaled to 330 px), a JPEG q30 of the same width, and each prefix budget "
+                  "— all shown at the size a reader sees."]
         for (width, name) in sorted(table):
             if name.startswith("jpeg") or not table[(width, name)]["scores"]:
                 continue
