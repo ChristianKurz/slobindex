@@ -91,10 +91,12 @@ minversion = "8.0"
 testpaths = ["tests"]
 # the suite must stay fast: no network, no multi-GB index, no slob downloads.
 # slow tests are excluded by default (they open a real .slob): `pytest -m slow` runs them
-# --timeout: a hanging test must fail and name itself. The CI "fast suite" step once sat
-# for 20+ minutes with no output, and an in-progress job's log is not readable, so the
-# only way to learn which test hung was to guess.
-addopts = "-q --strict-markers --durations=10 --timeout=300 -m 'not slow and not realcorpus'"
+# A hanging test must say *where* it is hanging, not just die. `timeout-method=thread` makes
+# pytest-timeout dump every thread's stack, and `faulthandler_timeout` dumps one 60 s earlier
+# while the test is still running — so the output names the line instead of leaving a bare
+# "timed out". Wrapping commands in `timeout` (the previous habit) produced neither.
+addopts = "-q --strict-markers --durations=10 --timeout=300 --timeout-method=thread -m 'not slow and not realcorpus'"
+faulthandler_timeout = 240
 markers = [
   "slow: needs a real slob/index (skipped by default, run with -m slow)",
   "realcorpus: needs a built corpus in $SLOBINDEX_SMOKE_DB (CI builds one per run)",

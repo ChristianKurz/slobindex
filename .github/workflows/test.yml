@@ -65,15 +65,17 @@ jobs:
           failed=0
           for f in tests/test_*.py; do
             echo "::group::$f"
-            # A hard per-file bound, so a file that never finishes is killed and named
-            # instead of silently eating the job (that happened twice). `rc=$?` must be
-            # read on its own line: inside `if ! cmd`, $? is the status of the negation.
-            timeout 180 uv run pytest -q "$f"
+            # No `timeout` wrapper: it killed the run and printed nothing, leaving no way to
+            # tell which test hung. pytest-timeout (from pyproject) fails the *test* by name
+            # and dumps its stack, and faulthandler_timeout prints one 60 s earlier, while it
+            # is still running. `rc=$?` must be on its own line: inside `if ! cmd`, $? is the
+            # status of the negation.
+            uv run pytest -q "$f"
             rc=$?
             case "$rc" in
               0) ;;
               5) echo "no tests selected in $f (marker filter) — ok" ;;
-              124) echo "::error::$f timed out after 180s"; failed=1 ;;
+              124) echo "::error::$f timed out"; failed=1 ;;
               *) echo "::error::$f failed (exit $rc)"; failed=1 ;;
             esac
             echo "::endgroup::"
