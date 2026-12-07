@@ -283,9 +283,14 @@ def _contact_sheets(emit_dir, table, budgets, count, jpeg_quality=30):
         if name.startswith("jpeg"):
             continue                      # the JPEG rendition is a column, not a sheet
         rows = [n for n in range(1, count + 1)
-                if any(os.path.exists(cell_path(n, width, name, k)) for k, _ in columns[2:])]
+                if any(os.path.exists(cell_path(n, width, name, str(b))) for b in budgets)]
         if not rows:
             continue
+        # a budget larger than every encoded file leaves an "no image" column, which reads like
+        # a failure; keep only the budgets that at least one image actually reached
+        usable = [b for b in budgets
+                  if any(os.path.exists(cell_path(n, width, name, str(b))) for n in rows)]
+        columns = columns[:2] + [(str(b), "%d B prefix" % b) for b in usable]
         sheet = Image.new("RGB", (cell_w * len(columns), (cell_h + label_h) * len(rows)),
                           "white")
         draw = ImageDraw.Draw(sheet)
