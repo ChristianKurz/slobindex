@@ -283,6 +283,28 @@ picture. Simple flags stay vector and sharp at any DPR; the outliers cost the sa
 and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since
 the order does not change.
 
+### What *all* images would cost (estimate, and it is not small)
+
+Measured on a 1,600-article slice: **14 distinct image keys per article**, 9 % of them SVG. German
+Wikipedia therefore references roughly **40-70 million distinct images** — fewer than 14 per
+article because flags, icons and portraits are shared, more because the tail is long.
+
+At the chosen rendition (700 px, d10, ~8 KB each):
+
+| | keys | full files | 2 KB prefixes |
+|---|---|---|---|
+| 14 per article (upper) | 72 M | 580 GB | 144 GB |
+| 10 per article (likely) | 51 M | 412 GB | 103 GB |
+| 8 per article (heavy sharing) | 41 M | 329 GB | 82 GB |
+
+Even with icons and SVGs pulling the mean down to 4-6 KB, "all images" lands in the **200-400 GB**
+range — two orders of magnitude above the 7.6 GB that covers 94 % of read demand. For scale: the
+text corpus is 1.6 KB per article, so all its images at this quality would be ~40 KB per article.
+
+So "all images" is a pipeline limit rather than a budget. The honest shape is tiers: ship the head
+(500k = 3.9 GB, or 986k = 7.6 GB) in full, and keep the tail **fetch-on-demand**, where an image
+nobody opens costs nothing beyond its index entry.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
