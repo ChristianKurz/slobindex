@@ -124,10 +124,15 @@ def rank(corpus_db, views, curve="lead", sizes=None, limit=None):
             first[key] = pos
             score = v * decay(pos, curve)
             if key not in best or score > best[key][0]:
-                best[key] = (score, v, pos, url)
+                # the key is carried through the tuple so the output can be ordered totally:
+                # publishing is append-only (tranche N fills from where N-1 stopped), so an
+                # order that changes between runs would move images between tranches
+                best[key] = (score, v, pos, url, key)
         if limit and seen >= limit:
             break
-    return sorted(best.values(), key=lambda r: -r[0])
+    # score first, then the key: a total order, so two runs over the same corpus agree
+    # exactly and a published tranche never has to be rewritten.
+    return sorted(best.values(), key=lambda r: (-r[0], r[4]))
 
 
 def main(argv=None):
@@ -155,7 +160,7 @@ def main(argv=None):
     budget = int(a.budget_mb * 1024 * 1024)
 
     total, chosen, total_all = 0, 0, 0
-    for score, v, pos, url in ranked:
+    for score, v, pos, url, _key in ranked:
         total_all += estimate_bytes(url, sizes)
         if total < budget:
             total += estimate_bytes(url, sizes)
@@ -167,14 +172,14 @@ def main(argv=None):
           % (human(budget), chosen, total / max(chosen, 1) / 1024, human(total)))
     print("every ranked image would cost %s\n" % human(total_all))
     print("  rank  score        views  pos  est    image")
-    for i, (score, v, pos, url) in enumerate(ranked[: a.show], 1):
+    for i, (score, v, pos, url, _key) in enumerate(ranked[: a.show], 1):
         print("  %4d  %10.0f %8d  %3d  %5.1fK  %s"
               % (i, score, v, pos, estimate_bytes(url, sizes) / 1024, url[-64:]))
 
     if a.tsv:
         with open(a.tsv, "w", encoding="utf-8") as f:
             f.write("rank\tscore\tviews\tposition\test_bytes\turl\n")
-            for i, (score, v, pos, url) in enumerate(ranked, 1):
+            for i, (score, v, pos, url, _key) in enumerate(ranked, 1):
                 f.write("%d\t%.1f\t%d\t%d\t%d\t%s\n"
                         % (i, score, v, pos, estimate_bytes(url, sizes), url))
         print("\nwrote %s" % a.tsv)

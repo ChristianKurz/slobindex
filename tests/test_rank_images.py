@@ -87,3 +87,25 @@ def test_views_parser_ignores_junk_and_normalises_titles(tmp_path):
     path.write_text("Bauhaus\t12\nbroken line\nLeer\t\nTiger\t9\n", encoding="utf-8")
     views = load_views(str(path))
     assert views == {"bauhaus": 12, "tiger": 9}
+
+
+def test_the_order_is_total_and_reproducible(tmp_path):
+    """Publishing is append-only: tranche N fills from where N-1 stopped.
+
+    If two images tie on score and the order between them is arbitrary, a later run can swap
+    them — and then an image published in tranche 1 belongs in tranche 2, which means rewriting
+    published packs. Sorting by (score, key) makes the order total, so the same corpus always
+    produces the same list.
+    """
+    shared_rows = [
+        ("Bauhaus", "v", 1, 1, "![a](%s)" % (IMG % ("a", "aa", "Same.jpg"),)),
+        ("Winzling", "v", 1, 2, "![b](%s)" % (IMG % ("b", "bb", "Same.jpg"),)),
+    ]
+    corpus = _corpus(tmp_path, shared_rows)
+    views = _views(tmp_path, [("Bauhaus", 100), ("Winzling", 100)])   # identical scores
+
+    first = rank(corpus, views)
+    second = rank(corpus, views)
+    assert [r[4] for r in first] == [r[4] for r in second]
+    assert [r[0] for r in first] == sorted((r[0] for r in first), reverse=True)
+    assert len(first) == 1, "one key, one entry"
