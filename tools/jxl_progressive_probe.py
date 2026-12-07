@@ -98,10 +98,16 @@ def main():
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
     ap.add_argument("--budgets", default=",".join(map(str, BUDGETS)))
     ap.add_argument("--jpeg-quality", type=int, default=30)
+    ap.add_argument("--cache-bust", default="1",
+                    help="appended to sheet URLs; raw.githubusercontent caches for minutes")
     ap.add_argument("--emit-dir", default=None,
                     help="save the decoded prefixes and a contact sheet per cell here")
     ap.add_argument("--summary-md", default=None,
                     help="write a markdown report (for a GitHub job summary)")
+    ap.add_argument("--image-url-base", default=None,
+                    help="public base URL for the sheets, e.g. "
+                         "https://raw.githubusercontent.com/<repo>/jxl-visual — GitHub's job "
+                         "summary renders images from URLs only, never local files")
     a = ap.parse_args()
 
     from PIL import Image
@@ -223,7 +229,8 @@ def main():
     if a.emit_dir:
         _contact_sheets(a.emit_dir, table, budgets, len(urls))
     if a.summary_md:
-        _summary(a.summary_md, table, budgets, baselines, variants, a, len(urls))
+        _summary(a.summary_md, table, budgets, baselines, variants, a, len(urls),
+                 image_base=a.image_url_base)
 
     json.dump({"baselines": baselines,
                "table": {"%d|%s" % k: {"decodes": v["decodes"], "n": v["n"],
@@ -273,7 +280,7 @@ def _contact_sheets(emit_dir, table, budgets, count):
     print("\n%d contact sheet(s) in %s" % (made, emit_dir))
 
 
-def _summary(path, table, budgets, baselines, variants, args, count):
+def _summary(path, table, budgets, baselines, variants, args, count, image_base=None):
     """Markdown for $GITHUB_STEP_SUMMARY: numbers plus how to look at the pictures."""
     lines = ["## JPEG XL prefixes: quality at a byte budget", ""]
     base = (sum(b["bytes"] for b in baselines) / len(baselines)) if baselines else 0
@@ -293,12 +300,21 @@ def _summary(path, table, budgets, baselines, variants, args, count):
         lines.append("| %d px | `%s` | %.0f KB | %s |"
                      % (width, name, cell["total"] / max(cell["n"], 1) / 1024,
                         " | ".join(cols)))
-    lines += ["", "### Looking at it yourself", "",
-              "The workflow artifact `jxl-visual` holds one contact sheet per width/settings "
-              "cell: rows are the test images, columns are the plan's 330 px q30 rendition and "
-              "each byte budget, all shown at 330 px — what a reader would actually see.",
-              "", "Individual prefixes are kept too, named "
-              "`img<NN>-w<width>-<flags>-<bytes>B.png`."]
+    if image_base:
+        lines += ["", "### What it looks like", "",
+                  "Rows are the test images, columns are the plan's 330 px q30 rendition and "
+                  "each byte budget, all at 330 px."]
+        for (width, name) in sorted(table):
+            if not table[(width, name)]["scores"]:
+                continue
+            lines += ["", "**%d px, `%s`**" % (width, name), "",
+                      "![sheet](%s/sheet-w%d-%s.png?%s)"
+                      % (image_base.rstrip("/"), width, name, args.cache_bust or "1")]
+    else:
+        lines += ["", "### Looking at it yourself", "",
+                  "The artifact `jxl-visual` holds one contact sheet per width/settings cell."]
+    lines += ["", "Individual prefixes are kept too, named "
+                  "`img<NN>-w<width>-<flags>-<bytes>B.png`."]
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote %s" % path)

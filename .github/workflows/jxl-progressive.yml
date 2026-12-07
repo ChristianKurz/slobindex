@@ -27,6 +27,9 @@ on:
 permissions:
   contents: read
 
+# Publishing the contact sheets needs a write; kept on a separate job so the measuring job
+# stays read-only.
+
 concurrency:
   group: jxl-progressive
   cancel-in-progress: true
@@ -79,7 +82,10 @@ jobs:
             --widths "${{ inputs.widths }}" \
             --out jxl-progressive.json \
             --emit-dir jxl-visual \
-            --summary-md "$GITHUB_STEP_SUMMARY"
+            --summary-md summary.md \
+            --image-url-base "https://raw.githubusercontent.com/${{ github.repository }}/jxl-visual" \
+            --cache-bust "${{ github.run_id }}"
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
           echo
           echo "pictures:"; ls -la jxl-visual | head -12
           echo "total: $(du -sh jxl-visual | cut -f1)"
@@ -104,3 +110,34 @@ jobs:
           path: jxl-visual/
           retention-days: 14
           if-no-files-found: ignore
+
+  # GitHub renders images in a job summary only from URLs, and an artifact URL needs a token.
+  # So the sheets are committed to a throwaway branch with stable filenames, which gives the
+  # summary real <img> tags that anyone opening the run can see.
+  publish:
+    needs: probe
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: jxl-visual
+          path: sheets
+
+      - name: Publish to the jxl-visual branch
+        run: |
+          set -euo pipefail
+          cd sheets
+          if [ -z "$(ls *.png 2>/dev/null)" ]; then
+            echo "no contact sheets were produced; nothing to publish"
+            exit 0
+          fi
+          git init -q -b jxl-visual
+          git config user.name "slobindex probe"
+          git config user.email "probe@users.noreply.github.com"
+          git add -A
+          git commit -q -m "contact sheets from run ${{ github.run_id }}"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" jxl-visual
