@@ -1,0 +1,91 @@
+# What does indexing 800 characters instead of 1500 cost in search quality?
+#
+# The FTS5 index is 65 % of the corpus (~1,073 bytes per article on de, plausibly 6 GB on en).
+# Halving the indexed text is the one lever that could give most of that back, and the only
+# honest way to price it is to build both indexes over the same articles and run the same
+# queries against each.
+#
+# The corpus is a smoke build (one real volume, ~15 MB), so the whole comparison takes minutes.
+# Queries are taken from text past character 900 of real articles: exactly the evidence the
+# shorter index would not hold. On real articles much of that evidence is redundant (the title
+# is in the first 800 characters, other articles mention the term), which is why this needs
+# measuring rather than reasoning.
+name: recall-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      parts_from_run:
+        description: "run id whose smoke-corpus-* artifact to use (required)"
+        required: true
+      lang:
+        description: "language"
+        default: "de"
+      queries:
+        description: "how many queries"
+        default: "800"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recall-probe-${{ inputs.parts_from_run }}
+  cancel-in-progress: false
+
+jobs:
+  recall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the build extras
+        run: uv sync --locked --extra build
+
+      - name: Download the smoke corpus
+        uses: actions/download-artifact@v8
+        with:
+          pattern: smoke-corpus-*
+          path: ${{ runner.temp }}/smoke
+          merge-multiple: true
+          run-id: ${{ inputs.parts_from_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare two copies
+        run: |
+          set -euo pipefail
+          ls -la "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          mkdir -p "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          # the corpus is index + text; copy both halves for each variant
+          cp corpus-*.db "$RUNNER_TEMP/a/" 2>/dev/null || true
+          cp corpus-*.db "$RUNNER_TEMP/b/" 2>/dev/null || true
+          ls -la "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+
+      - name: Measure recall at 1500 and at 800
+        run: |
+          set -euo pipefail
+          uv run python tools/measure_recall.py \
+            --corpus "$RUNNER_TEMP/a/corpus-${{ inputs.lang }}.db" \
+            --queries "${{ inputs.queries }}" | tee recall-1500.txt
+          uv run python tools/measure_recall.py \
+            --corpus "$RUNNER_TEMP/b/corpus-${{ inputs.lang }}.db" \
+            --rebuild 800 \
+            --queries "${{ inputs.queries }}" | tee recall-800.txt
+          echo "=== summary ==="
+          grep -h "queries" recall-1500.txt recall-800.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recall-result
+          path: |
+            recall-1500.txt
+            recall-800.txt
+          retention-days: 14
+          if-no-files-found: ignore
