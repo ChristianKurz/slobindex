@@ -201,3 +201,39 @@ def test_rebuild_index_changes_what_the_fts_can_find(tmp_path):
     assert wide["queries"] == 20 and narrow["queries"] == 20
     assert wide["recall@10"] > 0.9, "text at character 800+ is indexed at 1500 characters"
     assert narrow["recall@10"] < 0.1, "and is exactly what the 800-character index lacks"
+
+
+def test_contact_sheet_and_summary_render_without_libjxl(tmp_path):
+    """The visual half of the probe must work wherever Pillow does.
+
+    A contact sheet is what makes "prefix scores 5.6" reviewable: rows are the test images,
+    columns are the plan's own rendition and each byte budget, all at 330 px. If building it
+    needed libjxl, the pictures could only be produced where the decoder is — and the point is
+    to look at them afterwards.
+    """
+    from PIL import Image
+
+    probe = _load("jxl_progressive_probe")
+    for n in (1, 2):
+        Image.new("RGB", (330, 240), (200, 190, 180)).save(
+            str(tmp_path / ("img%02d-plan-q30.png" % n)))
+        for b in (2000, 8000):
+            Image.new("RGB", (330, 240), (120 + n, 130, 140)).save(
+                str(tmp_path / ("img%02d-w330-p-%05dB.png" % (n, b))))
+
+    table = {(330, "p"): {"n": 2, "total": 20000,
+                          "scores": {2000: [11.0, 12.0], 8000: [55.0]}}}
+    probe._contact_sheets(str(tmp_path), table, (2000, 8000), 2)
+    sheet = tmp_path / "sheet-w330-p.png"
+    assert sheet.exists()
+    with Image.open(sheet) as im:
+        assert im.width == 330 * 3          # plan + two budgets
+        assert im.height >= 2 * 260         # two images
+
+    md = tmp_path / "summary.md"
+    probe._summary(str(md), table, (2000, 8000), [{"bytes": 9000, "score": 50.0}], (),
+                   type("A", (), {"jpeg_quality": 30})(), 2)
+    text = md.read_text()
+    assert "2000 B" in text and "8000 B" in text
+    assert "1/2=55" in text                 # decoded count and mean, per cell
+    assert "jxl-visual" in text             # tells the reader where the pictures are

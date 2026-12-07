@@ -98,6 +98,10 @@ def main():
     ap.add_argument("--widths", default=",".join(map(str, WIDTHS)))
     ap.add_argument("--budgets", default=",".join(map(str, BUDGETS)))
     ap.add_argument("--jpeg-quality", type=int, default=30)
+    ap.add_argument("--emit-dir", default=None,
+                    help="save the decoded prefixes and a contact sheet per cell here")
+    ap.add_argument("--summary-md", default=None,
+                    help="write a markdown report (for a GitHub job summary)")
     a = ap.parse_args()
 
     from PIL import Image
@@ -149,6 +153,10 @@ def main():
             if width == DISPLAY:
                 baselines.append({"bytes": base_bytes,
                                   "score": jxl_prefix.score_value(ref_png, base_png)})
+                if a.emit_dir:
+                    os.makedirs(a.emit_dir, exist_ok=True)
+                    ref330.save(os.path.join(a.emit_dir, "img%02d-plan-q%d.png"
+                                             % (n, a.jpeg_quality)), "PNG")
 
             for name, flags in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
@@ -174,6 +182,11 @@ def main():
                         .save(small, "PNG")
                     cell["scores"].setdefault(budget, []).append(
                         jxl_prefix.score_value(ref_png, small))
+                    if a.emit_dir:
+                        # 330px, i.e. exactly what a reader would see
+                        Image.open(small).save(os.path.join(
+                            a.emit_dir, "img%02d-w%d-%s-%05dB.png"
+                            % (n, width, name, budget)), "PNG")
                 if hit:
                     cell["decodes"] += 1
         print("  %d/%d images" % (n, len(urls)), flush=True)
@@ -207,12 +220,88 @@ def main():
         print("    %5d B  %4dpx %-8s mean score %6.2f  (%d of %d decoded)"
               % (budget, width, name, mean, k, table[(width, name)]["n"]))
 
+    if a.emit_dir:
+        _contact_sheets(a.emit_dir, table, budgets, len(urls))
+    if a.summary_md:
+        _summary(a.summary_md, table, budgets, baselines, variants, a, len(urls))
+
     json.dump({"baselines": baselines,
                "table": {"%d|%s" % k: {"decodes": v["decodes"], "n": v["n"],
                                        "total": v["total"],
                                        "scores": v["scores"]} for k, v in table.items()}},
               open(a.out, "w"), indent=1)
     print("\nwrote %s" % a.out)
+
+
+def _contact_sheets(emit_dir, table, budgets, count):
+    """One sheet per (width, settings): rows are test images, columns are byte budgets.
+
+    A table says a prefix scores 5.6; a picture says what 5.6 looks like. The first column is
+    the plan's own rendition (330 px q30) so the comparison is at a glance.
+    """
+    from PIL import Image, ImageDraw
+
+    CELL_W, CELL_H, LABEL = 330, 260, 18
+    cols = ["plan"] + [str(b) for b in budgets]
+    made = 0
+    for (width, name), cell in sorted(table.items()):
+        def path_for(n, b, _w=width, _n=name):
+            return os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png" % (n, _w, _n, b))
+
+        rows = [n for n in range(1, count + 1)
+                if any(os.path.exists(path_for(n, b)) for b in budgets)]
+        if not rows:
+            continue
+        sheet = Image.new("RGB", (CELL_W * len(cols), (CELL_H + LABEL) * len(rows)), "white")
+        draw = ImageDraw.Draw(sheet)
+        for r, n in enumerate(rows):
+            for c, col in enumerate(cols):
+                path = (os.path.join(emit_dir, "img%02d-plan-q30.png" % n) if col == "plan"
+                        else os.path.join(emit_dir, "img%02d-w%d-%s-%05dB.png"
+                                          % (n, width, name, int(col))))
+                x, y = c * CELL_W, r * (CELL_H + LABEL)
+                if os.path.exists(path):
+                    im = Image.open(path).convert("RGB")
+                    sheet.paste(im.resize((CELL_W, CELL_H), Image.LANCZOS), (x, y))
+                else:
+                    draw.text((x + 8, y + CELL_H // 2), "no image", fill="#999")
+                label = "plan 330px q30" if col == "plan" else "%s B prefix" % col
+                draw.text((x + 8, y + CELL_H + 3), label, fill="black")
+        out = os.path.join(emit_dir, "sheet-w%d-%s.png" % (width, name))
+        sheet.save(out, "PNG")
+        made += 1
+    print("\n%d contact sheet(s) in %s" % (made, emit_dir))
+
+
+def _summary(path, table, budgets, baselines, variants, args, count):
+    """Markdown for $GITHUB_STEP_SUMMARY: numbers plus how to look at the pictures."""
+    lines = ["## JPEG XL prefixes: quality at a byte budget", ""]
+    base = (sum(b["bytes"] for b in baselines) / len(baselines)) if baselines else 0
+    lines += ["Plan being replaced: **330 px JPEG q%d**, %.1f KB per image."
+              % (args.jpeg_quality, base / 1024), ""]
+    lines += ["Cells are `decoded/total images`; the number after `=` is the mean %s "
+              "(higher is better, ~90 reads as visually indistinguishable)."
+              % jxl_prefix.metric_name(), ""]
+    head = "| width | cjxl flags | file | " + " | ".join("%d B" % b for b in budgets) + " |"
+    lines += [head, "|" + "---|" * (3 + len(budgets))]
+    for (width, name), cell in sorted(table.items()):
+        cols = []
+        for b in budgets:
+            got = cell["scores"].get(b, [])
+            cols.append("%d/%d%s" % (len(got), cell["n"],
+                                     ("=%.0f" % (sum(got) / len(got))) if got else ""))
+        lines.append("| %d px | `%s` | %.0f KB | %s |"
+                     % (width, name, cell["total"] / max(cell["n"], 1) / 1024,
+                        " | ".join(cols)))
+    lines += ["", "### Looking at it yourself", "",
+              "The workflow artifact `jxl-visual` holds one contact sheet per width/settings "
+              "cell: rows are the test images, columns are the plan's 330 px q30 rendition and "
+              "each byte budget, all shown at 330 px — what a reader would actually see.",
+              "", "Individual prefixes are kept too, named "
+              "`img<NN>-w<width>-<flags>-<bytes>B.png`."]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("wrote %s" % path)
 
 
 def jxl_prefix_at(url, width):

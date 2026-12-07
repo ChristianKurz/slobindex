@@ -77,13 +77,30 @@ jobs:
             --limit "${{ inputs.limit }}" \
             --distance "${{ inputs.distance }}" \
             --widths "${{ inputs.widths }}" \
-            --out jxl-progressive.json
-          ls -la jxl-progressive.json
+            --out jxl-progressive.json \
+            --emit-dir jxl-visual \
+            --summary-md "$GITHUB_STEP_SUMMARY"
+          echo
+          echo "pictures:"; ls -la jxl-visual | head -12
+          echo "total: $(du -sh jxl-visual | cut -f1)"
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: jxl-progressive-result
-          path: jxl-progressive.json
+          name: jxl-result
+          path: |
+            jxl-progressive.json
+            jxl-visual/sheet-*.png
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # The sheets are what makes this reviewable by eye: rows are the test images, columns
+      # are the plan's own 330px q30 rendition and each byte budget, all at 330px. Kept
+      # separate and small, because they are meant to be looked at, not archived.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jxl-visual
+          path: jxl-visual/
           retention-days: 14
           if-no-files-found: ignore
