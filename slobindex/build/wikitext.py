@@ -180,7 +180,13 @@ def _repair_table_openers(wikitext):
 # the better output appears with no code change.
 _PROBES = {
     # (name, source that only a capable pandoc parses)
-    "template_row": "{| class=\"wikitable\"\n|-\n{{Element|x}}\n|}\n",
+    #
+    # Two *consecutive* bare template rows, not one: that is the shape the periodic-table
+    # articles use, and the shape pandoc still rejects as of nightly 2026-12-07 (#12193). The
+    # single-row probe passed on that nightly while the real articles did not, so `repair()`
+    # stopped stripping rows exactly when it was still needed and the tests caught it.
+    "template_row": ("{| class=\"wikitable\"\n|-\n{{Element|x}}\n{{Element|y}}\n|-\n"
+                     "| a || b\n|}\n"),
     "caption_blank": "{|\n|+ cap\n\n| x\n|}\n",
 }
 _CAPS = None

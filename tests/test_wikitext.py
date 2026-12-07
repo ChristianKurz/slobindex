@@ -451,3 +451,19 @@ def test_an_unfixed_pandoc_drops_the_template_row(monkeypatch):
     repaired = wikitext.repair(src)
     assert "{{Element|x}}" not in repaired, repaired
     assert "a || b" in repaired
+
+
+def test_the_capability_probe_uses_the_shape_that_actually_fails():
+    """One bare template row parses; two consecutive ones do not (pandoc #12193).
+
+    The probe used a single row, so pandoc nightly 2026-12-07 answered "capable" while the
+    periodic-table articles it must handle still failed — `repair()` then stopped stripping the
+    rows at exactly the moment they still needed it. The probe now sends the real shape.
+    """
+    from slobindex.build import wikitext
+
+    probe = wikitext._PROBES["template_row"]
+    assert probe.count("{{Element") == 2, probe
+    md, err = wikitext.convert(probe)
+    # whatever the local pandoc can do, the converter must not lose the article
+    assert err is None, md
