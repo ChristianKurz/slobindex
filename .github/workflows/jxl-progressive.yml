@@ -20,6 +20,9 @@ on:
       distance:
         description: "cjxl -d"
         default: "4"
+      widths:
+        description: "source widths to try"
+        default: "330,500,960"
 
 permissions:
   contents: read
@@ -43,8 +46,10 @@ jobs:
             libjxl-tools libjxl-dev
           cjxl --version
           djxl --version
-          echo "--- does this cjxl know progressive? ---"
-          cjxl --help -v -v 2>&1 | grep -i -E "progressive" | head -5 || echo "(none)"
+          echo "--- progressive knobs in this cjxl ---"
+          cjxl --help -v -v 2>&1 \
+            | grep -i -E "^\s+(-p|--progressive|--progressive_ac|--progressive_dc|--responsive|--group_order)" \
+            | head -12 || echo "(none)"
           echo "--- does this djxl know partial files? ---"
           djxl --help 2>&1 | grep -i -E "partial" | head -3 || echo "(none)"
           ls -la /usr/lib/*/libjxl.so* 2>/dev/null | head -3
@@ -71,6 +76,7 @@ jobs:
           /opt/venv/bin/python tools/jxl_progressive_probe.py \
             --limit "${{ inputs.limit }}" \
             --distance "${{ inputs.distance }}" \
+            --widths "${{ inputs.widths }}" \
             --out jxl-progressive.json
           ls -la jxl-progressive.json
 
