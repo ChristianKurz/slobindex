@@ -33,7 +33,9 @@ import time
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.dirname(_HERE))     # the repo, so `slobindex` imports resolve
 
 import jxl_prefix  # noqa: E402  (same directory)
 
