@@ -187,18 +187,20 @@ def main():
 
             # the same bytes, in JPEG: one per budget, downscaled to display size for scoring
             for budget in budgets:
+                # Bisect at the display size, not the source size. At 1920px even q1 is ~20 KB,
+                # so a "matched" JPEG there is clamped and every quality scores alike — the table
+                # would claim like-for-like while comparing 20 KB with 2 KB.
                 jpy = os.path.join(work, "i%d-w%d-jpeg%d.jpg" % (n, width, budget))
-                q, size = match_jpeg(png, budget, jpy)
+                q, size = match_jpeg(ref_png, budget, jpy)
                 disp = os.path.join(work, "i%d-w%d-jpeg%d-330.png" % (n, width, budget))
-                Image.open(jpy).convert("RGB").resize(ref330.size, Image.LANCZOS).save(
-                    disp, "PNG")
                 jc = table.setdefault((width, "jpeg"), {"images": set(), "total": 0,
                                                         "scores": {}, "jpeg_q": {}})
                 jc["images"].add(n)
                 jc["total"] += size
                 jc["scores"].setdefault(str(budget), {})[str(n)] = \
-                    jxl_prefix.score_value(ref_png, disp)
+                    jxl_prefix.score_value(ref_png, jpy)
                 jc["jpeg_q"].setdefault(str(budget), {})[str(n)] = q
+                jc.setdefault("jpeg_kb", {}).setdefault(str(budget), {})[str(n)] = size / 1024
                 if a.emit_dir:
                     Image.open(disp).save(os.path.join(
                         a.emit_dir, "img%02d-w%d-jpeg-%05dB-q%d.png" % (n, width, budget, q)),
@@ -229,7 +231,7 @@ def main():
                         # the store question, priced against the same bytes in JPEG: a complete
                         # JXL file versus a complete JPEG bisected to the same size
                         fj = os.path.join(work, "i%d-w%d-%s-full-q.jpg" % (n, width, name))
-                        fq, fsize = match_jpeg(png, len(data), fj)
+                        fq, fsize = match_jpeg(ref_png, len(data), fj)
                         fdisp = fj + "-330.png"
                         Image.open(fj).convert("RGB").resize(ref330.size,
                                                             Image.LANCZOS).save(fdisp, "PNG")
