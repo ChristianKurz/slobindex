@@ -17,9 +17,9 @@ on:
       limit:
         description: "how many images"
         default: "6"
-      distance:
-        description: "cjxl -d"
-        default: "4"
+      distances:
+        description: "cjxl -d targets, comma separated (higher = smaller file, earlier preview)"
+        default: "2,4,6"
       widths:
         description: "source widths to try"
         default: "330,500,960"
@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           /opt/venv/bin/python tools/jxl_progressive_probe.py \
             --limit "${{ inputs.limit }}" \
-            --distance "${{ inputs.distance }}" \
+            --distances "${{ inputs.distances }}" \
             --widths "${{ inputs.widths }}" \
             --out jxl-progressive.json \
             --emit-dir jxl-visual \
