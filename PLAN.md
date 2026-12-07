@@ -56,6 +56,27 @@ popularity.
 
 ## Decisions, with the measurement that decided each
 
+### Pandoc: the nightly is usable, one shape still costs us
+
+Checked against pandoc nightly #2630 (2026-12-07), with the four upstream reports behind us:
+
+| issue | 3.14 | nightly |
+|---|---|---|
+| #12189 comment after a `{\|` opener | fails | fixed |
+| #12191 `=` inside a table cell | fails (3 of 646 slice articles) | fixed |
+| #12194 blank line after a caption | fails | fixed |
+| #12193 bare template line in a table | fails | **still open** |
+
+So on the dump slice the nightly converts **646 of 646** where 3.14 loses 3, and our converter
+tests pass against it with the #12193 workaround — which needed a fix: the capability probe sent
+*one* template row, the nightly parses that, so `repair()` stopped stripping rows just when the
+periodic-table articles (two consecutive rows) still needed it. The probe now sends that shape.
+
+A random sample then found the last class of failure: 500 articles, **2 failures**, both Olympia
+"Teilnehmer" tables, both at `{|class= "wikitable"` — a space between an attribute and its quoted
+value. Pandoc rejects the table and the article with it, on both versions, so it is ours to
+repair: table lines are now tightened to `attr="value"`. After that both articles convert.
+
 **Input is `.slob`, not the wikitext dump.** A `.slob` already holds MediaWiki-rendered
 HTML; the dump is raw wikitext, and converting it means reimplementing MediaWiki's parser.
 The spike exists (`build/dump_reader.py`, `build/wikitext.py`) and is not the build path.
