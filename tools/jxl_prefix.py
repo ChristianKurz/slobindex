@@ -206,15 +206,40 @@ def psnr(ref, cand):
     return float("inf") if mse == 0 else 10 * np.log10(255.0 ** 2 / mse)
 
 
-def score_like(reference_png, candidate_png):
-    """Best metric available here: SSIMULACRA2 if installed, else SSIM + PSNR."""
-    from PIL import Image
-    ref, cand = Image.open(reference_png), Image.open(candidate_png)
+def metric_name():
+    """Which metric this environment will use — never silently change units."""
+    try:
+        import ssimulacra2  # noqa: F401
+
+        return "SSIMULACRA2"
+    except Exception:
+        return "SSIM"
+
+
+def score_value(reference_png, candidate_png):
+    """Numeric score: SSIMULACRA2 (0-100) if installed, else mean luma SSIM (0-1).
+
+    Two units, so callers that average scores must label them with metric_name() — mixing them
+    would look like a quality jump instead of a missing dependency.
+    """
     try:
         from ssimulacra2 import compute_ssimulacra2
-        return "SSIMULACRA2 %.1f" % compute_ssimulacra2(reference_png, candidate_png)
+
+        return float(compute_ssimulacra2(reference_png, candidate_png))
     except Exception:
-        return "SSIM %.4f  PSNR %.1fdB" % (ssim_luma(ref, cand), psnr(ref, cand))
+        from PIL import Image
+
+        return ssim_luma(Image.open(reference_png), Image.open(candidate_png))
+
+
+def score_like(reference_png, candidate_png):
+    """The same score, as a human-readable string with its unit."""
+    from PIL import Image
+
+    if metric_name() == "SSIMULACRA2":
+        return "SSIMULACRA2 %.1f" % score_value(reference_png, candidate_png)
+    ref, cand = Image.open(reference_png), Image.open(candidate_png)
+    return "SSIM %.4f  PSNR %.1fdB" % (ssim_luma(ref, cand), psnr(ref, cand))
 
 
 def to_png(raw, size, path):

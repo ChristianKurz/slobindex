@@ -145,3 +145,34 @@ def test_decoder_status_constants_match_the_header(prefix):
     assert prefix.FRAME == 0x400
     assert prefix.FULL_IMAGE == 0x1000
     assert prefix.FRAME_PROGRESSION == 0x8000
+
+
+def test_scores_are_numeric_and_labelled(prefix):
+    """The probe averages scores, so they must be floats — and the unit must be knowable.
+
+    A first version fed `score_like()` (a formatted string) into a sum and crashed after
+    measuring six images; the deeper danger is mixing SSIM (0-1) with SSIMULACRA2 (0-100) when
+    ssimulacra2 is not installed, which would read as a huge quality jump.
+    """
+    import numpy as np
+    from PIL import Image
+
+    im = Image.fromarray((np.indices((64, 64)).sum(axis=0) % 255).astype("uint8")[:, :, None]
+                         .repeat(3, 2))
+    path = str(_tmp_png(im))
+    value = prefix.score_value(path, path)
+    assert isinstance(value, float), type(value)
+    assert prefix.metric_name() in ("SSIMULACRA2", "SSIM")
+    if prefix.metric_name() == "SSIM":
+        assert value == pytest.approx(1.0, abs=1e-6)
+    else:
+        assert 95.0 <= value <= 100.0
+    assert isinstance(prefix.score_like(path, path), str)
+
+
+def _tmp_png(im):
+    import tempfile
+
+    fd, path = tempfile.mkstemp(suffix=".png")
+    im.save(path, "PNG")
+    return path

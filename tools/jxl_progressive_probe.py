@@ -148,7 +148,7 @@ def main():
             base_bytes = os.path.getsize(jpg)
             if width == DISPLAY:
                 baselines.append({"bytes": base_bytes,
-                                  "score": jxl_prefix.score_like(ref_png, base_png)})
+                                  "score": jxl_prefix.score_value(ref_png, base_png)})
 
             for name, flags in variants:
                 jxl_file = os.path.join(work, "i%d-w%d-%s.jxl" % (n, width, name))
@@ -173,12 +173,13 @@ def main():
                     Image.open(out).convert("RGB").resize(ref330.size, Image.LANCZOS) \
                         .save(small, "PNG")
                     cell["scores"].setdefault(budget, []).append(
-                        jxl_prefix.score_like(ref_png, small))
+                        jxl_prefix.score_value(ref_png, small))
                 if hit:
                     cell["decodes"] += 1
         print("  %d/%d images" % (n, len(urls)), flush=True)
 
-    print("\n=== how often a prefix of %s B decodes, by width and settings ===" % list(budgets))
+    print("\nmetric: %s" % jxl_prefix.metric_name())
+    print("=== how often a prefix decodes, by width and settings ===")
     head = "  %-6s %-8s %-7s" % ("width", "flags", "size") + "".join("%9s" % b for b in budgets)
     print(head)
     for (width, name), cell in sorted(table.items()):
@@ -192,7 +193,7 @@ def main():
         base = sum(b["bytes"] for b in baselines) / len(baselines)
         print("\n  plan (330px q%d): %.1f KB per image, scores %s"
               % (a.jpeg_quality, base / 1024,
-                 ", ".join(str(b["score"]) for b in baselines[:4])))
+                 ", ".join("%.1f" % b["score"] for b in baselines[:5])))
     # The comparison the decision needs: at the plan's own byte count, best score available.
     print("\n  best score at ~%.1f KB (the plan's size):" % (
         sum(b["bytes"] for b in baselines) / max(len(baselines), 1) / 1024))
