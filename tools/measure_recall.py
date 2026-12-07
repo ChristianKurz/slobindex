@@ -91,7 +91,7 @@ def rebuild_index(corpus, chars, out_dir=None):
 
     from slobindex.build.merge_corpus import _build_fts
     from slobindex.core import text_path
-    from slobindex.schema import DOCS, FTS
+    from slobindex.schema import DOCS, FTS, stamp
 
     fts_cols = FTS[FTS.index("(") + 1: FTS.rindex(")")]      # "key, vol, bin, item, text"
 
@@ -114,6 +114,10 @@ def rebuild_index(corpus, chars, out_dir=None):
         con.commit()
         con.execute("DETACH DATABASE idx")
         _build_fts(con, indexed=chars)
+        # The copy inherits the source file's user_version, but a corpus we construct must say
+        # what it is: open_corpus() refuses anything that is not the current schema, and a
+        # file that lost its header would silently become "version 0, rebuild it".
+        stamp(con)
         con.commit()
     finally:
         con.close()
