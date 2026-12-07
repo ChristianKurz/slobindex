@@ -251,7 +251,7 @@ def main():
                 continue
             line = "  %4dpx %6d B  JPEG q%-3s %6.1f" % (
                 width, budget, "%.0f" % (sum(q.values()) / len(q)), _mean(j))
-            for name, _flags in variants:
+            for name, _flags, _dist in variants:
                 x = table.get((width, name), {}).get("scores", {}).get(str(budget), {})
                 paired = [j[k] - x[k] for k in x if k in j]
                 if paired:
@@ -261,8 +261,8 @@ def main():
                 cell = table.get((width, name), {})
                 full = cell.get("scores", {}).get("full", {})
                 if full:
-                    line += "   full: %.0f KB score %.0f" % (
-                        _mean(cell.get("full_kb", {})), _mean(full))
+                    line += "   full(%s): %.0f KB %.0f" % (
+                        name, _mean(cell.get("full_kb", {})), _mean(full))
             print(line)
 
     if a.emit_dir:

@@ -293,3 +293,14 @@ def test_the_probe_keys_are_strings_everywhere(tmp_path):
     for bad in ('["scores"].get(budget', '["jpeg_q"].get(budget',
                 '"scores", {}).get(budget'):
         assert bad not in src, bad
+
+
+def test_no_two_tuple_unpacking_of_variants():
+    """variants are (name, flags, distance) since the distance sweep; unpacking two bit twice.
+
+    Both times it was a leftover loop in the console report that only ran in CI, after the
+    expensive part had finished.
+    """
+    src = (ROOT / "tools/jxl_progressive_probe.py").read_text()
+    assert "for name, _flags in variants" not in src
+    assert "for name, flags in variants" not in src
