@@ -25,18 +25,34 @@ run yet — until it does, the fix is verified on 120 articles, not on 5.1 milli
 
 ## Next
 
-1. **Settle the image rendition, then build the store.** A width sweep is in flight (330 /
-   960 / 1920 px sources, JXL at -d2/4/6 and JPEG at q30/q60, all scored with SSIMULACRA2 at
-   330 px against a 1920 px reference). It has to answer two numbers: the bytes needed to
-   match the plan's score, and the best score available at a fixed byte budget. Those pick the
-   rendition; then the pipeline is fetch → recompress → `images.db` plus a capped, evictable
-   `images-cache.db` for on-demand fetches.
-2. **Confirm the merge fix at full scale** — build #42's 12 shards are green; the merge that
-   proves segment tiling at 5.1 M articles has not run.
-3. **English** (~1 day of CI work) — 7 volumes / 27.1 GB of slobs, 7.3 M articles →
-   ~11.8 M corpus entries *(estimate)*, ~20 GB on disk, 20 shards instead of 12.
-4. **Recall check at 800 vs 1500 indexed chars** — worth ~6 GB on en, so it should be
-   measured, not guessed.
+Ordered by what unblocks what. The first two are in flight as this is written.
+
+1. **Finish build #44 and take the merge.** It is the first build where every shard shares one
+   zstd dictionary, so the merge can copy segments verbatim instead of recompressing them:
+   the 14.4 GB of text from merge #7 should land near 6.3 GB and the artifact near 9-10 GB.
+   Nothing else should be shipped from the 16 GB corpus.
+2. **Build image tier 0 for real.** `slobindex.build.build_images` is implemented and tested
+   (offsets, prefix alignment, rank order, SVG cap, one dead image skipped); the 500-image run
+   is validating the plumbing. Then dispatch 200k at 700 px / d10 / centre-first against the
+   slim corpus: ~1.5 GB of pack, ~400 MB of prefixes.
+3. **Prove one image end to end on the phone.** Open the pack's index, fetch one prefix by
+   range, upgrade it with a second range, decode both with libjxl, and store the result in
+   `images.db`. That is the whole reader contract in one test, and it is the last unverified
+   assumption (browser behaviour aside).
+4. **Viewer: the image half.** Serve `src` from `images.db`, show the prefix while the rest is
+   missing, upgrade on click (one range request), pass SVG through untouched, and pick tiers by
+   budget. The viewer is currently text-only; this is where the two knobs become visible.
+5. **Recall at 800 vs 1500 indexed chars** — the probe works but measures the boundary rather
+   than the cost: queries are drawn from text past character 900, which an 800-character index
+   cannot contain by construction. It needs queries sampled across the whole article before it
+   can price the ~6 GB it would save on English.
+6. **English.** 7 volumes / 27.1 GB of slobs, 7.3 M articles, ~20 shards at the new per-language
+   shard size. Everything it needs (shared dictionary, shard planner, split corpus) is in place;
+   it is a matter of CI time.
+
+Later, unchanged: Wikidata infoboxes (P625 and a small property allowlist), dated versions as
+pairs of dated files, and a mediacounts pass to warn image popularity on top of article
+popularity.
 
 ## Decisions, with the measurement that decided each
 
