@@ -89,15 +89,20 @@ def article_images(corpus_db):
         if not arts:
             raise SystemExit("%s has no markdown (no articles/md_seg)" % corpus_db)
         ctx = decompressor_for(con)
-        cache: dict = {}
+        # Rows arrive ordered by segment, so one decompressed segment is all that is needed at a
+        # time. Caching them all held ~6 GB on the real corpus, and the image build was killed
+        # for it (exit 137) before writing a single pack.
+        seg_now, stream = None, None
         for seg, off, ln, title in con.execute(
                 "SELECT seg, off, len, key FROM %s ORDER BY seg, rowid" % arts):
-            stream = cache.get(seg)
-            if stream is None:
+            if seg != seg_now:
                 row = con.execute("SELECT data FROM %s WHERE seg=?" % segs, (seg,)).fetchone()
                 if not row:
+                    seg_now, stream = seg, None
                     continue
-                stream = cache[seg] = ctx.decompress(row[0], max_output_size=64 << 20)
+                seg_now, stream = seg, ctx.decompress(row[0], max_output_size=64 << 20)
+            if stream is None:
+                continue
             yield title, MD_IMAGE.findall(stream[off:off + ln].decode("utf-8", "replace"))
     finally:
         con.close()

@@ -110,3 +110,20 @@ def test_the_order_is_total_and_reproducible(tmp_path):
     # the tie is broken by key, so the keys come out ascending regardless of input order
     keys = [r[4] for r in first]
     assert keys == sorted(keys), keys
+
+
+def test_the_segment_cache_holds_one_segment_not_all_of_them(tmp_path):
+    """Ranking must not accumulate decompressed segments.
+
+    Rows arrive ordered by segment, so one is enough. The dict version held ~6 GB on the real
+    corpus (5.1 M articles, ~5,000 segments of ~1.2 MB) and the image build was OOM-killed at
+    16 GB before writing a pack — a failure that a small fixture cannot reproduce by size, only
+    by shape: the code must not keep a growing dict.
+    """
+    import inspect
+
+    from slobindex.build import rank_images
+
+    src = inspect.getsource(rank_images.article_images)
+    assert "cache[seg]" not in src and "cache.get(seg)" not in src, src
+    assert "seg_now" in src

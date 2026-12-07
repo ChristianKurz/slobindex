@@ -169,18 +169,23 @@ def image_urls(corpus_db, limit=None):
         md_re = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)|src=\"(http[^\"]+)\"")
         dctx = decompressor_for(c)
         best = {}
-        # decompress each solid segment once, then walk its articles' byte ranges
-        cache = {}
+        # one decompressed segment at a time: rows arrive ordered by segment, and keeping them
+        # all held ~6 GB on the real corpus
+        seg_now, stream = None, None
         for seg, off, ln in c.execute("SELECT seg, off, len FROM articles ORDER BY seg"):
-            stream = cache.get(seg)
-            if stream is None:
+            if stream is None or seg != seg_now:
                 row = c.execute("SELECT data FROM md_seg WHERE seg=?", (seg,)).fetchone()
                 if not row:
+                    seg_now, stream = seg, None
                     continue
                 try:
-                    stream = cache[seg] = dctx.decompress(row[0], max_output_size=64 << 20)
+                    stream = dctx.decompress(row[0], max_output_size=64 << 20)
                 except Exception:
+                    seg_now, stream = seg, None
                     continue
+                seg_now = seg
+            if stream is None:
+                continue
             text = stream[off : off + ln].decode("utf-8", "replace")
             for m in md_re.finditer(text):
                 url = m.group(1) or m.group(2)
