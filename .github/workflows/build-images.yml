@@ -12,8 +12,11 @@ name: build-images
 on:
   workflow_dispatch:
     inputs:
-      parts_from_run:
-        description: "run id with the corpus-de and pageviews-de artifacts (required)"
+      corpus_from_run:
+        description: "run id holding the corpus-de artifact (a merge run)"
+        required: true
+      views_from_run:
+        description: "run id holding pageviews-de (a build-corpus run)"
         required: true
       limit:
         description: "images to ship"
@@ -32,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-images-${{ inputs.parts_from_run }}
+  group: build-images-${{ inputs.corpus_from_run }}
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +68,7 @@ jobs:
         with:
           name: corpus-de
           path: ${{ runner.temp }}/corpus
-          run-id: ${{ inputs.parts_from_run }}
+          run-id: ${{ inputs.corpus_from_run }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download the pageviews
@@ -73,7 +76,7 @@ jobs:
         with:
           name: pageviews-de
           path: ${{ runner.temp }}/views
-          run-id: ${{ inputs.parts_from_run }}
+          run-id: ${{ inputs.views_from_run }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Reassemble the split corpus
