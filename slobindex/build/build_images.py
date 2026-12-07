@@ -127,60 +127,92 @@ def build(corpus_db, views_tsv, out_dir, limit, *, width=700, distance=10, effor
         print("%d images ranked, building %d at %d px d%s"
               % (len(ranked), len(ranked), width, distance), flush=True)
 
+    # Payloads are written as they arrive, in slices of `chunk` images, so memory stays bounded
+    # by the slice (200k images x 8 KB would be 1.6 GB held at once, and the first attempt was
+    # killed for it at 16 GB of RAM).
     t0 = time.time()
-    results = []
-    with cf.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(one, row[3], width=width, distance=distance, effort=effort,
-                        prefix_bytes=prefix_bytes, encoder=encoder, cap=cap,
-                        work=tempfile.mkdtemp()): row
-            for row in ranked
-        }
-        for n, fut in enumerate(cf.as_completed(futures), 1):
-            row = futures[fut]
-            key, payload, how = fut.result()
-            if payload is not None:
-                results.append((row[0], key, payload, how))
-            if verbose and n % 200 == 0:
-                print("  %d/%d fetched, %d kept (%.0fs)"
-                      % (n, len(ranked), len(results), time.time() - t0), flush=True)
-
-    # keep the ranking's order, which is what makes "the first N" meaningful
-    order = {row[1]: i for i, row in enumerate(ranked)}
-    results.sort(key=lambda r: order.get(r[1], 1 << 30))
-
-    manifest = {"lang_images": len(results), "width": width, "distance": distance,
-                "effort": effort, "prefix_bytes": prefix_bytes, "packs": []}
-    for p in range(0, len(results), pack_size):
-        chunk = results[p:p + pack_size]
-        name = "images-%02d" % (p // pack_size)
-        manifest["packs"].append(_write_pack(name, chunk, out_dir, prefix_bytes))
+    chunk = max(64, min(pack_size, 2000))
+    manifest = {"lang_images": 0, "width": width, "distance": distance, "effort": effort,
+                "prefix_bytes": prefix_bytes, "packs": []}
+    writer = None
+    kept_in_pack = 0
+    pack_no = 0
+    written = 0
+    for start in range(0, len(ranked), chunk):
+        part = ranked[start:start + chunk]
+        got = _fetch_part(part, width=width, distance=distance, effort=effort,
+                          prefix_bytes=prefix_bytes, encoder=encoder, cap=cap, workers=workers)
+        for key, payload in got:                    # already in rank order within the slice
+            if writer is None or kept_in_pack >= pack_size:
+                if writer is not None:
+                    manifest["packs"].append(writer.close())
+                    pack_no += 1
+                writer = PackWriter(os.path.join(out_dir, "images-%02d" % pack_no), prefix_bytes)
+                kept_in_pack = 0
+            writer.add(key, payload)
+            kept_in_pack += 1
+            written += 1
+        if verbose:
+            print("  %d/%d fetched, %d written (%.0fs)"
+                  % (min(start + len(part), len(ranked)), len(ranked), written,
+                     time.time() - t0), flush=True)
+    if writer is not None:
+        manifest["packs"].append(writer.close())
+    manifest["lang_images"] = written
     with open(os.path.join(out_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     if verbose:
         total = sum(p["bytes"] for p in manifest["packs"])
         print("wrote %d pack(s), %.1f MB of payload, %d images (%.0fs)"
-              % (len(manifest["packs"]), total / 1e6, len(results), time.time() - t0))
+              % (len(manifest["packs"]), total / 1e6, written, time.time() - t0))
     return manifest
 
 
-def _write_pack(name, rows, out_dir, prefix_bytes):
-    """One pass: index, prefixes and payloads, all in the same order."""
-    idx = os.path.join(out_dir, name + ".idx")
-    pre = os.path.join(out_dir, name + ".prefix")
-    pack = os.path.join(out_dir, name + ".pack")
-    digest = hashlib.sha256()
-    offset = 0
-    with open(idx, "w") as fi, open(pre, "wb") as fp, open(pack, "wb") as fk:
-        for _score, key, payload, _how in rows:
-            head = payload[:prefix_bytes]
-            fi.write("%s\t%d\t%d\t%d\n" % (key, offset, len(payload), len(head)))
-            fp.write(head)
-            fk.write(payload)
-            digest.update(payload)
-            offset += len(payload)
-    return {"name": name, "images": len(rows), "bytes": offset,
-            "prefix_bytes": os.path.getsize(pre), "sha256": digest.hexdigest()}
+def _fetch_part(part, *, width, distance, effort, prefix_bytes, encoder, cap, workers):
+    """Fetch one slice in parallel, returned in the slice's rank order."""
+    out = {}
+    with cf.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(one, row[3], width=width, distance=distance, effort=effort,
+                        prefix_bytes=prefix_bytes, encoder=encoder, cap=cap,
+                        work=tempfile.mkdtemp()): i
+            for i, row in enumerate(part)
+        }
+        for fut in cf.as_completed(futures):
+            key, payload, _how = fut.result()
+            if payload is not None:
+                out[futures[fut]] = (key, payload)
+    return [out[i] for i in sorted(out)]
+
+
+class PackWriter:
+    """Append-only pack: index, prefixes and payloads in one order, hashed as it goes."""
+
+    def __init__(self, stem, prefix_bytes):
+        self.stem = stem
+        self.prefix_bytes = prefix_bytes
+        self.offset = 0
+        self.images = 0
+        self.digest = hashlib.sha256()
+        self.fi = open(stem + ".idx", "w")
+        self.fp = open(stem + ".prefix", "wb")
+        self.fk = open(stem + ".pack", "wb")
+
+    def add(self, key, payload):
+        head = payload[:self.prefix_bytes]
+        self.fi.write("%s\t%d\t%d\t%d\n" % (key, self.offset, len(payload), len(head)))
+        self.fp.write(head)
+        self.fk.write(payload)
+        self.digest.update(payload)
+        self.offset += len(payload)
+        self.images += 1
+
+    def close(self):
+        for f in (self.fi, self.fp, self.fk):
+            f.close()
+        return {"name": os.path.basename(self.stem), "images": self.images,
+                "bytes": self.offset, "prefix_bytes": os.path.getsize(self.stem + ".prefix"),
+                "sha256": self.digest.hexdigest()}
 
 
 def main(argv=None):
