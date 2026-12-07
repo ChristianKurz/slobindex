@@ -382,54 +382,21 @@ the ranking is recomputed monthly while published tranches stay frozen. A "hot" 
 re-ships the current top-N regardless of membership would fix that if it ever matters — it is a
 policy on top of the same layout, not a different one.
 
-**Line art: copy the SVG.** 14 of the 50 sample URLs (28 %) are rasterised SVGs — flags, maps,
-diagrams, the content where rasterising does the most damage. We copy the **SVG file as-is**: no
-rasterisation, no JPEG XL, sharp at every device pixel ratio, and text inside it stays text.
-Measured sizes show why per-case judgement was tempting and why it is not needed:
+**Line art: the SVG, capped.** 14 of the 50 sample URLs are rasterised SVGs — flags, maps,
+diagrams, the content where rasterising does the most damage — but only **9 % of a real corpus's
+images** (2,117 of 22,381), and their sizes swing wildly:
 
-| file | SVG | what a 500 px raster costs |
+| file | SVG | its 500 px raster |
 |---|---|---|
 | Flag_of_France | 193 B | 713 B |
 | Flag_of_Ukraine | 429 B | 682 B |
 | Occupied_Berlin | 64.6 KB | 61.1 KB |
 | Flag_of_Spain | 152 KB | 21.2 KB |
-| Deutscher_Bund | 2.36 MB | 232 KB |
+| Flag_of_Brandenburg | 38.5 KB | 0.5 KB (82x) |
 
-Most are at or below the raster; a few (maps with embedded bitmaps) are much larger. Copying
-regardless keeps the rule trivial and the output honest: the SVG is the source of truth, and a
-reader that cannot render SVG falls back to fetching the Wikimedia thumbnail by key. The outliers
-belong in the byte budget rather than in a policy: `Deutscher_Bund.svg` alone is 2.36 MB, so the
-build should report the SVG total and the worst offenders rather than silently absorbing them.
-
-Math articles get this for free: formulae are already `$…$` → KaTeX, and their figures are the
-SVG case above.
-
-**How the reader uses it.** Two artifacts per tier, same order, same offsets:
-
-- `images-<lang>-NN.prefix` — the first ~2 KB of every image, plus the 16-byte index
-  (key, offset, prefix length, full length). 200k images = 400 MB.
-- `images-<lang>-NN.pack` — the complete JXL files. 200k at 960 px / d12 = 2.3 GB.
-
-So "the first 200k images at 2 KB" is a real download: 400 MB, and it renders as a low-quality
-grid. **Improving one image is one HTTP range request** against the pack —
-`[offset + prefix_len, offset + full_len)` — which the CDN honours (verified: `206`,
-`content-range: bytes 0-1023/185908`, `accept-ranges: bytes`). No object store needed for that.
-
-**Where the fetched remainder goes.** The shipped file stays read-only and verifiable, so the
-remainder lands in a separate writable cache — `images-cache.db(key, level, bytes)` with
-`level` in {prefix, full}. The cache is capped and evictable; deleting it costs only the
-downloads it held. This is why the store was split into a shipped file plus a cache from the
-start.
-
-**"If every image is clicked, does the cache become the pack?"** In payload, yes — the same JXL
-bytes, once each — but not byte-identical: SQLite adds pages and an index (order 5-15 %), and the
-cache keeps its own key order. Someone who reaches that point should download the pack instead,
-which is exactly the upgrade path the prefix pack is designed to make cheap.
-
-**Serving a prefix.** Browsers may or may not paint a truncated JXL — that is the one behaviour
-still unverified — but the viewer need not depend on it: it can decode the prefix with libjxl
-(proven working through ctypes on the phone) and serve a complete PNG. The prefix pack is
-therefore a storage format, not an assumption about the browser.
+So: **store the SVG as-is while it costs no more than a typical shipped image** (the build knows
+that mean; `SVG_CAP_BYTES` is the fallback), and rasterise anything above the cap like any other
+picture. Simple flags stay vector and sharp at any DPR; the outliers cost the same as a photo.
 
 **Volume.** All images, ranked, is the right input: 986k keys already carry 94 % of read demand,
 and cutting at 500k (5.8 GB) or 300k (3.5 GB) is a budget decision rather than a rebuild, since

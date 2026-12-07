@@ -37,7 +37,19 @@ CREATE TABLE IF NOT EXISTS images(
   mime    TEXT,
   width   INTEGER,
   height  INTEGER,
+  level   TEXT DEFAULT 'full',    -- 'prefix' (a progressive preview) or 'full'
+  origin  TEXT DEFAULT 'net',     -- 'tier' (came with a shipped pack) or 'net' (fetched)
   bytes   BLOB
+);
+-- One file, shipped and written to. Replacing a read-only shipped file plus a cache with a
+-- single database is simpler for the reader (one path, one connection), at the cost of not
+-- being able to hash the file to verify what shipped. So each shipped tier records its own
+-- hash and byte count here, and verification walks the rows of a tier instead of the file.
+CREATE TABLE IF NOT EXISTS tiers(
+  name    TEXT PRIMARY KEY,   -- e.g. images-de-00
+  images  INTEGER,
+  bytes   INTEGER,
+  sha256  TEXT                -- over the payloads, in key order
 );
 CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT);
 """
@@ -48,6 +60,16 @@ UA = "slobindex/1.0 (+https://github.com/ChristianKurz/slobindex)"
 # The path up to the file name is stable; the "NNNpx-" segment and the query are not.
 _THUMB = re.compile(r"/thumb(/(?:[0-9a-f]/[0-9a-f]{2})/[^/]+)/[^/]+$", re.I)
 MAX_PX = 400      # phone screens: 400 CSS px is already 2x on a typical phone
+# An SVG is stored as-is: no rasterisation, sharp at any device pixel ratio. Some of them are
+# enormous, though (a map with embedded bitmaps measured 38.5 KB against 0.5 KB for its 500px
+# raster, a 82x ratio), so an SVG larger than the mean shipped image is rasterised like any
+# other picture. The mean comes from the build (total bytes / count); this is the fallback.
+SVG_CAP_BYTES = 12 * 1024
+
+
+def svg_is_cheap(svg_bytes, cap=SVG_CAP_BYTES):
+    """Keep the SVG only while it costs no more than a typical raster rendition."""
+    return svg_bytes <= cap
 # Wikimedia serves a fixed ladder of thumbnail widths and answers HTTP 400 ("Use thumbnail
 # sizes listed on …") for anything else. Measured 2026-12-06 on upload.wikimedia.org by
 # requesting 20..2560px of one file: only these returned 200. 640, 1024, 1280 and 1600 are

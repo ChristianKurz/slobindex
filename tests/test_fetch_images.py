@@ -103,3 +103,18 @@ def test_a_width_between_ladder_steps_is_fetched_from_the_next_step_up(want, ser
     from slobindex.fetch_images import source_width
 
     assert source_width(want) == served
+
+
+def test_an_svg_is_kept_only_while_it_costs_no_more_than_a_typical_image():
+    """Copy the SVG — it is sharp at any DPR — but rasterise the monsters.
+
+    Measured on corpus images: a flag is 193 B as SVG against 713 B as a 500px raster, while a
+    map with embedded bitmaps is 38.5 KB against 0.5 KB (82x). Keeping every SVG would put those
+    outliers into the byte budget for no benefit the reader can see.
+    """
+    from slobindex.fetch_images import SVG_CAP_BYTES, svg_is_cheap
+
+    assert svg_is_cheap(200)                       # a simple flag
+    assert svg_is_cheap(SVG_CAP_BYTES)
+    assert not svg_is_cheap(SVG_CAP_BYTES + 1)     # rasterise instead
+    assert not svg_is_cheap(38_500)
