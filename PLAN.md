@@ -453,39 +453,49 @@ Patch aard2 instead? Feasible for "complete images from a local DB, web fallback
 server can answer `/img/<key>` from our SQLite. Not feasible for truncated previews without
 bundling libjxl (JNI), which is a bigger job than the server routes that do it in Python.
 
-### Ship images inside the slob, and drop the rest of the viewer
+### Separate image slob, referenced by a stable URI tag
 
-Progressive decoding is out: full renditions are 12-16 KB, and prefixes did not reliably decode at
-2 KB — the payoff was UX, not bytes, and there is no UX to buy on a phone with a warm cache.
+Images should be **their own file**, so de, en and es share one copy — and the "hardcoded links"
+objection has a clean answer, because a slob carries a name we choose:
 
-What replaces it is **selection**, and the delivery mechanism turned out to need no patch at all.
-Read the two libraries aard2 depends on:
+- `slobj`'s `Slob.getURI()` returns the slob's **`uri` tag**, falling back to `slob:<file id>`;
+- `slobber` resolves a request path as `/<slobId or uri>/<key>` and tries id first, then URI.
 
-- `slobber` (982 lines, one file) is the HTTP server: it maps a request path to a **blob key** and
-  streams it, setting `Content-Type` from the file **extension**.
-- `slobj` (3 files, 44 KB) is the read side of the format — **no writer**.
+So the image slob is written with `w.tag("uri", "slob:slobindex-images")`, and article HTML in *any*
+language references its blobs by an absolute path:
 
-And the slob we already ship proves the mechanism: its article HTML references `~/css/shared.css`,
-and that blob is served by aard2 today. So an image is just another blob:
+    <img src="/slob:slobindex-images/img/ab/abcd1234.jpg">
 
-1. **select** images with our metric (pageviews x position, lead-first) to a byte budget;
-2. **fetch and recompress** each to the chosen rendition;
-3. **rewrite** the article HTML: `<img src="http://upload.wikimedia.org/…">` → `~/img/<key>.jpg`;
-4. **write a slob** containing the original article blobs plus the image blobs;
-5. the reader opens it in **aard2 as they do now** — images appear, no patch, no server of ours.
+The key is already wiki-agnostic — `key_of()` strips the host and the `/wiki/` prefix — so the same
+key exists in the shared file whichever language asks for it. The reader opens the image slob once;
+it appears as a dictionary whose index has no article titles, so lookup never matches it and it can
+be turned off.
 
-A slob writer is the one piece we do not have: `slobj` is read-only, but its `mktestslob.py` is a
-working Python writer for the format and the format itself is documented (itkach/slob). Adapting it
-is a day or two; the rewrite pass is another.
+**The writer exists.** `itkach/slob` (Python, 128 KB, "data store for Aard 2") provides
+`slob.create(name, compression=…)`, `w.add(blob, *keys, content_type=…)`, `w.add_alias()` and
+`w.tag()`. Not on PyPI, so it is vendored — but no format work is needed, and my earlier estimate of
+"a day or two for a writer" was wrong.
 
-The size consequence is the good part: aard2's lookup is the slob's **title index**, so this route
-drops the body-text FTS — the 5.5 GB that makes us 2.28x the reference dataset, and the only item
-in that comparison that was ever a *choice* rather than a requirement. We lose "find the article
-that mentions X anywhere in its first 1500 characters" and keep "find the article named X", which
-is what a dictionary-shaped app is for.
+What the pipeline becomes:
 
-So: our own viewer, the SQLite corpus, and progressive images all become optional. The product is
-a slob with images sized by our metric, played by an app that already exists.
+1. **select** images by our metric to a byte budget (exists);
+2. **fetch + recompress** each to the chosen rendition (exists);
+3. **write** `images.slob`: one blob per image, `content_type` from the format, keys
+   `img/<key-with-slashes>`, `uri` tag as above;
+4. **rewrite** the language slobs: read each article blob, replace
+   `<img src="http://upload.wikimedia.org/…">` with `/slob:slobindex-images/img/<key>`, write a new
+   slob with the same index and tags;
+5. readers open two files in aard2 — the language slob and the images — and every language reuses
+   the same image file.
+
+Open details to verify in the first experiment (hours, not days): that `:` in a path segment
+survives slobber's URL-decoding, that aard2 treats `/slob:…` as root-relative, and that a slob whose
+index holds only image keys is accepted (else add one dummy title).
+
+Progressive decoding is dropped: 12-16 KB renditions, unreliable 2 KB decodes, nothing a warm cache
+rewards. And because aard2's lookup is the slob's **title index**, this route also drops the
+body-text FTS — the 5.5 GB that makes us 2.28x the reference dataset and the only part of that gap
+that was a choice.
 
 ### Design
 
