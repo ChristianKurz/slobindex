@@ -79,47 +79,40 @@ def rank_of(con, key, query, limit=10):
 
 
 def rebuild_index(corpus, chars, out_dir=None):
-    """Write a single-file copy of `corpus` whose FTS indexes only `chars` per article.
+    """Write a self-contained copy of `corpus` whose FTS indexes only `chars` per article.
 
-    The builder works on one file, while a shipped corpus is index + text; so the copy joins
-    them (`SCHEMA` in one file) and then runs the merge's own `_build_fts` — the index under
-    test is the index the build produces, not a lookalike. Returns the new path.
+    A shipped corpus is index + text, and the index has no `articles` table at all (the text
+    file carries the reduced one: key, seg, off, len). So the copy is built from the *text*
+    file, with `docs` joined in from the index, and then the merge's own `_build_fts` runs on
+    it — the index under test is the index the build produces. Returns the new path.
     """
+    import shutil
     import tempfile
 
     from slobindex.build.merge_corpus import _build_fts
     from slobindex.core import text_path
-    from slobindex.schema import SCHEMA
+    from slobindex.schema import DOCS, FTS
 
+    fts_cols = FTS[FTS.index("(") + 1: FTS.rindex(")")]      # "key, vol, bin, item, text"
+
+    tp = text_path(corpus)
+    src_text = tp if (tp and os.path.exists(tp)) else corpus
     out = os.path.join(out_dir or tempfile.mkdtemp(),
-                       "%s-idx%d.db" % (os.path.basename(corpus)[:-3], chars))
-    con = sqlite3.connect(out, uri=True)      # ATTACH takes file: URIs only when uri=True
+                       "%s-idx%d.db" % (os.path.basename(corpus).replace("-text", "")[:-3], chars))
+    shutil.copyfile(src_text, out)
+    con = sqlite3.connect(out, uri=True)       # ATTACH takes file: URIs only when uri=True
     try:
-        con.executescript(SCHEMA)
+        # Only what the rebuild needs: the text file already has articles/md_seg/dict, but
+        # its articles table is the reduced one, so the full SCHEMA's indexes would not apply.
+        con.executescript(
+            "CREATE TABLE IF NOT EXISTS %s;" % DOCS
+            + "CREATE UNIQUE INDEX IF NOT EXISTS docs_key ON docs(key);"
+            + "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(%s, content='',"
+              " tokenize='unicode61');" % fts_cols)
         con.execute("ATTACH DATABASE ? AS idx", ("file:%s?mode=ro" % corpus,))
-        tp = text_path(corpus)
-        if tp and os.path.exists(tp):
-            # the text file's articles table is the reduced one (key, seg, off, len); the
-            # metadata stayed in the index, so the two halves are joined on the key
-            con.execute("ATTACH DATABASE ? AS txt", ("file:%s?mode=ro" % tp,))
-            con.execute(
-                "INSERT INTO articles"
-                " SELECT i.key, i.slug, i.lang, i.vol, i.bin, i.item, t.seg, t.off, t.len,"
-                "        i.html_bytes, i.md_bytes, i.pop"
-                " FROM idx.articles i JOIN txt.articles t ON t.key = i.key")
-            src_segs, src_dict = "txt.md_seg", "txt.dict"
-        else:
-            con.execute("INSERT INTO articles SELECT * FROM idx.articles")
-            src_segs, src_dict = "idx.md_seg", "idx.dict"
-        con.execute("INSERT INTO md_seg SELECT seg, data FROM %s" % src_segs)
-        con.execute("INSERT INTO docs SELECT * FROM idx.docs")
-        for t in ("dict", "meta", "refs", "aliases", "edges"):
-            try:
-                con.execute("INSERT INTO %s SELECT * FROM idx.%s" % (t, t))
-            except sqlite3.Error:
-                pass
-        con.execute("INSERT OR REPLACE INTO dict SELECT * FROM %s" % src_dict)
+        con.execute("INSERT OR IGNORE INTO docs SELECT * FROM idx.docs")
         con.commit()
+        con.execute("DETACH DATABASE idx")
         _build_fts(con, indexed=chars)
         con.commit()
     finally:

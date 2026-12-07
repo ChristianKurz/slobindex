@@ -176,3 +176,28 @@ def _tmp_png(im):
     fd, path = tempfile.mkstemp(suffix=".png")
     im.save(path, "PNG")
     return path
+
+
+def test_rebuild_index_changes_what_the_fts_can_find(tmp_path):
+    """The recall probe is only meaningful if its rebuild really indexes less text.
+
+    A shipped corpus is index + text, and the index has no `articles` table at all — the text
+    file carries the reduced one. So the rebuild starts from the text file, joins `docs` in,
+    and runs the merge's own `_build_fts`. If that path were silently wrong, both sides of the
+    comparison would be identical and the probe would report "no cost" forever.
+    """
+    from tests.fixtures import make_split_index
+
+    measure = _load("measure_recall")
+    rows = [("Artikel %d" % i, "v1", 1, i,
+             ("Wort " * 200)[:800] + "Spezifikum%d Rumpfwort%d Zusatz%d" % (i, i, i))
+            for i in range(20)]
+    corpus = str(tmp_path / "corpus-de.db")
+    make_split_index(corpus, rows=rows)
+
+    wide = measure.measure(corpus, 20, 0, 800)
+    narrow = measure.measure(measure.rebuild_index(corpus, 800, str(tmp_path)), 20, 0, 800)
+
+    assert wide["queries"] == 20 and narrow["queries"] == 20
+    assert wide["recall@10"] > 0.9, "text at character 800+ is indexed at 1500 characters"
+    assert narrow["recall@10"] < 0.1, "and is exactly what the 800-character index lacks"
