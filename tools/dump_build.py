@@ -37,7 +37,6 @@ def open_stream(url, chunk=1 << 20):
         r = urllib.request.urlopen(
             urllib.request.Request(url, headers={"User-Agent": "slobindex-ci/1.0"}), timeout=300)
         dctx = bz2.BZ2Decompressor()
-        pending = []
 
         def gen():
             while True:
