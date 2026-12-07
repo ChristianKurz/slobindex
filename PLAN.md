@@ -497,6 +497,42 @@ rewards. And because aard2's lookup is the slob's **title index**, this route al
 body-text FTS — the 5.5 GB that makes us 2.28x the reference dataset and the only part of that gap
 that was a choice.
 
+### Tiers: several image slobs, each a rank band, chosen by the reader
+
+The reader decides how many local images to own; the store is delivered as an ordered ladder of
+files, each ~4 GB:
+
+    images-00.slob   uri=slob:slobindex-images-00   ranks 1 … 380k
+    images-01.slob   uri=slob:slobindex-images-01   ranks 380k … 760k
+    images-02.slob   …
+
+Two consequences follow, and one of them changes how the ranking is built:
+
+**The order must be language-independent.** Tiers are shared files, so `images-00.slob` has to
+contain the same pictures whichever language asks. That means the score is aggregated **across all
+languages we publish** — sum over languages of pageviews x position decay, keyed by the image key —
+not the per-language ranking `rank_images.py` produces today. One pass per language accumulates the
+scores into a single map, then one total order (score, then key) is cut into bands. Without this,
+de's tier 0 and en's tier 0 would overlap and a two-language reader would download the popular
+pictures twice.
+
+**Each image reference names its own tier.** Since a key lands in exactly one band, the rewrite
+writes that band's URI:
+
+    <img src="/slob:slobindex-images-01/img/ab/abcd1234.jpg">
+
+so within one article the images may come from different files, and the article text does not
+depend on how many tiers a reader owns. Anything ranked below the published bands keeps its
+original Wikimedia URL and loads remotely (or not), exactly as before.
+
+**Cutting.** Bands are cut by image *count* derived from the target size (4 GB / ~11 KB ≈ 380k
+images), because bytes are only known after encoding; the manifest reports the real size per tier.
+A band is filled in rank order, so "the first 4 GB" is genuinely the most valuable 4 GB, and
+skipping a band is meaningful (a reader with 0 and 2 but not 1 is unusual but not broken).
+
+Metadata per slob: the `uri` tag above plus `count` and the rank range, so a UI can say "Images 1-2 ·
+7.6 GB · 94 % of image views" without parsing the file.
+
 ### Design
 
 0. **Ship wider than display.** A rendition for a 330 CSS px slot should be ~660-960 px
