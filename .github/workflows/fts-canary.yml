@@ -117,13 +117,15 @@ jobs:
           db="$RUNNER_TEMP/fts/fts-$LANG_CODE-vol$VOL.db"
           zst="$db.zst"
           echo "include: $include"
-          ARGS="--out $db --zst $zst --lang $LANG_CODE --jobs $JOBS --sample $SAMPLE --max-chars $MAX_CHARS --detail $DETAIL"
+          # An array, not a string: a title with a space ("Waldtraut vom Mühlwald") split
+          # into extra positional slob arguments and the builder rejected the call.
+          args=(--out "$db" --zst "$zst" --lang "$LANG_CODE" --jobs "$JOBS"
+                --sample "$SAMPLE" --max-chars "$MAX_CHARS" --detail "$DETAIL")
           IFS=',' read -ra titles <<< "$include"
           for t in "${titles[@]}"; do
-            ARGS="$ARGS --include-title $t"
+            args+=(--include-title "$t")
           done
-          # shellcheck disable=SC2086
-          uv run python -m slobindex.build.build_fts $ARGS "$RUNNER_TEMP"/slobs/*.slob
+          uv run python -m slobindex.build.build_fts "${args[@]}" "$RUNNER_TEMP"/slobs/*.slob
 
       - name: Verify a body-text query finds the answer
         env:
