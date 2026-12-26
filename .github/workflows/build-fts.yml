@@ -1,0 +1,195 @@
+# Build the standalone section-capped FTS sidecar for whole languages.
+#
+# One job per .slob volume (the builder writes one DB per volume), in parallel.
+# The uploaded artifact is the compressed DB only; there is no merge step because
+# partial downloads are the point. Each volume's .slob is cached by (lang, dump,
+# volume) so later iteration runs skip the 1-4 GB mirror fetch when it is cached.
+name: build-fts
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      lang:
+        description: "which languages to build"
+        default: "both"
+        type: choice
+        options: ["both", "de", "en"]
+      dump:
+        description: "dump date"
+        default: "20261101"
+      volumes:
+        description: "comma-separated volume ids (empty = all for the language)"
+        default: ""
+      sample:
+        description: "articles per volume (0 = whole volume)"
+        default: "0"
+      jobs:
+        description: "worker processes per volume (runner has 4 cores)"
+        default: "4"
+      drop_boilerplate:
+        description: "drop references/external-links/see-also sections"
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      lead_chars:
+        description: "cap the lead section at N chars (0 = no cap)"
+        default: "500"
+      section_chars:
+        description: "cap each non-lead section at N chars (0 = no cap)"
+        default: "200"
+      max_chars:
+        description: "extra global cap per article after section selection (0 = none)"
+        default: "0"
+      detail:
+        description: "FTS5 detail (full keeps bm25 term frequency)"
+        default: "full"
+        type: choice
+        options: ["full", "column", "none"]
+
+concurrency:
+  group: build-fts-${{ github.event.inputs.lang || 'both' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          version: "0.13.12"
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build
+      - name: Discover volumes
+        id: m
+        env:
+          LANG_IN: ${{ inputs.lang || 'both' }}
+          DUMP: ${{ inputs.dump || '20261101' }}
+          VOLS: ${{ inputs.volumes }}
+        run: |
+          set -euo pipefail
+          uv run python - <<'PY' > "$GITHUB_OUTPUT"
+          import json, os, sys
+          from slobindex.build.fetch_slobs import dir_url, list_files
+
+          lang_in = os.environ.get("LANG_IN", "both")
+          dump = os.environ.get("DUMP", "20261101")
+          vols_in = (os.environ.get("VOLS") or "").strip()
+          langs = ["de", "en"] if lang_in == "both" else [lang_in]
+          rows = []
+          for lang in langs:
+              files = [f for f in list_files(dir_url(lang, dump)) if f.endswith(".slob")]
+              vols = sorted({f.rsplit("-vol-", 1)[-1].split(".")[0] for f in files})
+              if vols_in:
+                  want = {v.strip().zfill(2) for v in vols_in.split(",")}
+                  vols = [v for v in vols if v.zfill(2) in want]
+              for vol in vols:
+                  rows.append({"lang": lang, "vol": vol})
+          if not rows:
+              sys.exit("no volumes matched")
+          print("matrix=" + json.dumps({"include": rows}))
+          print("volumes=" + ",".join("%s-%s" % (r["lang"], r["vol"]) for r in rows),
+                file=sys.stderr)
+          PY
+
+  volume:
+    name: fts ${{ matrix.lang }} vol ${{ matrix.vol }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      LANG_CODE: ${{ matrix.lang }}
+      DUMP: ${{ inputs.dump || '20261101' }}
+      VOLUME: ${{ matrix.vol }}
+      SAMPLE: ${{ inputs.sample || '0' }}
+      JOBS: ${{ inputs.jobs || '4' }}
+      MAX_CHARS: ${{ inputs.max_chars || '0' }}
+      DETAIL: ${{ inputs.detail || 'full' }}
+      DROP_BOILERPLATE: ${{ inputs.drop_boilerplate || 'true' }}
+      LEAD_CHARS: ${{ inputs.lead_chars || '500' }}
+      SECTION_CHARS: ${{ inputs.section_chars || '200' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the build extras
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build
+
+      - name: Room to work
+        run: |
+          set -euo pipefail
+          df -h /
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "available: ${avail_gb} GB"
+          if [ "${avail_gb:-0}" -lt 15 ]; then
+            echo "::error::only ${avail_gb} GB free, need ~15 GB"
+            exit 1
+          fi
+
+      # Cache by (lang, dump, volume) only, so code/section-option iterations still
+      # reuse the downloaded slob. The repo cache budget is 10 GB, so GitHub keeps
+      # whichever volumes were most recently used and evicts the rest.
+      - name: Cache the slob volume
+        id: slobcache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/slobs
+          key: slob-v1-${{ matrix.lang }}-vol${{ matrix.vol }}-${{ inputs.dump || '20261101' }}
+
+      - name: Fetch the volume
+        if: steps.slobcache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
+            --dest "$RUNNER_TEMP/slobs" --volume "$VOLUME"
+          ls -la "$RUNNER_TEMP/slobs"
+
+      - name: Check the volume
+        run: |
+          set -euo pipefail
+          ls -la "$RUNNER_TEMP/slobs"
+          [ -n "$(find "$RUNNER_TEMP/slobs" -name "*-vol-${VOLUME}.slob" -size +100M)" ] || {
+            echo "::error::vol ${VOLUME}: no usable .slob"; exit 1; }
+
+      - name: Build the FTS index
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fts"
+          db="$RUNNER_TEMP/fts/fts-${LANG_CODE}-vol${VOLUME}.db"
+          zst="$db.zst"
+          args=(--out "$db" --zst "$zst" --lang "$LANG_CODE" --jobs "$JOBS"
+                --sample "$SAMPLE" --max-chars "$MAX_CHARS" --detail "$DETAIL"
+                --lead-chars "$LEAD_CHARS" --section-chars "$SECTION_CHARS")
+          if [ "$DROP_BOILERPLATE" = "true" ]; then
+            args+=(--drop-boilerplate)
+          fi
+          uv run python -m slobindex.build.build_fts "${args[@]}" "$RUNNER_TEMP"/slobs/*.slob
+          # only the compressed DB is uploaded; freeing the raw file keeps the runner tidy
+          rm -f "$db"
+
+      - name: Upload the compressed volume index
+        uses: actions/upload-artifact@v7
+        with:
+          name: fts-${{ matrix.lang }}-vol${{ matrix.vol }}
+          path: ${{ runner.temp }}/fts/fts-*.db.zst
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error

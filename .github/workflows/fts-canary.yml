@@ -108,7 +108,17 @@ jobs:
           echo "volume=${vol} (smallest, so the canary is cheap)"
           echo "vol=$vol" >> "$GITHUB_OUTPUT"
 
+      # Cache by (lang, dump, volume) only: a canary iteration that changes the builder
+      # or the section options still gets the same slob without re-downloading it.
+      - name: Cache the slob volume
+        id: slobcache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/slobs
+          key: slob-v1-${{ env.LANG_CODE }}-vol${{ steps.vol.outputs.vol }}-${{ env.DUMP }}
+
       - name: Fetch that volume
+        if: steps.slobcache.outputs.cache-hit != 'true'
         env:
           VOL: ${{ steps.vol.outputs.vol }}
         run: |
@@ -116,6 +126,15 @@ jobs:
           uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
             --dest "$RUNNER_TEMP/slobs" --volume "$VOL"
           ls -la "$RUNNER_TEMP/slobs"
+
+      - name: Check the volume
+        env:
+          VOL: ${{ steps.vol.outputs.vol }}
+        run: |
+          set -euo pipefail
+          ls -la "$RUNNER_TEMP/slobs"
+          [ -n "$(find "$RUNNER_TEMP/slobs" -name "*-vol-${VOL}.slob" -size +100M)" ] || {
+            echo "::error::vol ${VOL}: no usable .slob"; exit 1; }
 
       - name: Build the canary FTS
         env:
