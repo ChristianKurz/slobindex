@@ -72,27 +72,33 @@ def split_sections(markup):
     return out or [markup]
 
 
-def section_heading(section_html):
+def section_heading_raw(section_html):
     mt = _HEADING.search(section_html)
     if not mt:
         return ""
-    return fold(html_to_text(mt.group(0)))
+    return re.sub(r"\s+", " ", html_to_text(mt.group(0))).strip()
 
 
-def extract_text(markup, drop_boilerplate=False, lead_chars=0, section_chars=0):
-    """Article text, optionally truncated/capped by section.
+def section_heading(section_html):
+    return fold(section_heading_raw(section_html))
 
-    The first <section> is the lead (no heading); every later section has a
-    heading. Boilerplate sections (references, external links, …) are dropped
-    before capping. Sections without a heading are kept (they are content, not
-    navigation). A page with no section tags is handled as the lead.
+
+def extract_sections(markup, drop_boilerplate=False, lead_chars=0, section_chars=0):
+    """Per-section (seq, heading, text) list for one article.
+
+    The first <section> is the lead (seq 0, empty heading); every later section
+    has a heading. Boilerplate sections (references, external links, …) are
+    dropped before capping. Sections without a heading are kept. A page with no
+    section tags is handled as one lead section.
     """
     if not drop_boilerplate and not lead_chars and not section_chars:
-        return html_to_text(markup)
-    parts = []
+        text = html_to_text(markup)
+        return [(0, "", text)] if text else []
+    out = []
     for idx, sec in enumerate(split_sections(markup)):
         is_lead = idx == 0
-        if not is_lead and drop_boilerplate and section_heading(sec) in BOILERPLATE_FOLDED:
+        raw_head = "" if is_lead else section_heading_raw(sec)
+        if not is_lead and drop_boilerplate and fold(raw_head) in BOILERPLATE_FOLDED:
             continue
         text = html_to_text(sec)
         if not text:
@@ -101,8 +107,14 @@ def extract_text(markup, drop_boilerplate=False, lead_chars=0, section_chars=0):
         if cap:
             text = text[:cap]
         if text:
-            parts.append(text)
-    return "\n".join(parts)
+            out.append((len(out), raw_head, text))
+    return out
+
+
+def extract_text(markup, drop_boilerplate=False, lead_chars=0, section_chars=0):
+    """Article text with the same section caps, joined (kept for simple callers/tests)."""
+    return "\n".join(t for _seq, _h, t in
+                      extract_sections(markup, drop_boilerplate, lead_chars, section_chars))
 
 
 def _is_android():
@@ -132,12 +144,12 @@ def _extract_chunk(chunk):
         if not markup or "html" not in (ctype or "html"):
             continue
         try:
-            text = extract_text(markup, W.get("drop_boilerplate", False),
-                                W.get("lead_chars", 0), W.get("section_chars", 0))
+            sections = extract_sections(markup, W.get("drop_boilerplate", False),
+                                        W.get("lead_chars", 0), W.get("section_chars", 0))
         except Exception:
             continue
-        if text:
-            out.append((key, b, i, text))
+        if sections:
+            out.append((key, b, i, sections))
     return out
 
 
@@ -204,7 +216,8 @@ def _iter_chunks(items, size):
 def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
           include_titles=(), max_chars=0, detail="full", zst_path=None,
           zst_level=19, chunk_size=CHUNK_SIZE, verbose=True,
-          drop_boilerplate=False, lead_chars=0, section_chars=0):
+          drop_boilerplate=False, lead_chars=0, section_chars=0,
+          contentless_delete=True):
     """Build one standalone FTS index over the given slobs.
 
     Returns a stats dict. `detail` is an FTS5 knob: `full` keeps term frequency
@@ -244,15 +257,20 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
         print("  warning: title(s) not in this volume: %s" % ", ".join(missing), flush=True)
 
     con = sqlite3.connect(out_path)
+    cd_opt = ", contentless_delete=1" if contentless_delete else ""
     con.executescript(
         "PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-65536;\n"
         "CREATE TABLE meta(name TEXT PRIMARY KEY, value TEXT);\n"
         "CREATE TABLE docs(id INTEGER PRIMARY KEY, key TEXT NOT NULL,"
-        " bin INTEGER NOT NULL, item INTEGER NOT NULL);\n"
-        "CREATE VIRTUAL TABLE fts USING fts5(text, content='', detail=%s,"
-        " tokenize=\"unicode61 remove_diacritics 2\");\n" % detail)
-    opts_meta = (("format", "slob-fts-1"), ("lang", lang), ("volume", vol),
+        " bin INTEGER NOT NULL, item INTEGER NOT NULL, seq INTEGER NOT NULL,"
+        " heading TEXT);\n"
+        "CREATE INDEX IF NOT EXISTS docs_article ON docs(key, bin, item);\n"
+        "CREATE VIRTUAL TABLE fts USING fts5(text, content=''%s, detail=%s,"
+        " tokenize=\"unicode61 remove_diacritics 2\");\n" % (cd_opt, detail))
+    opts_meta = (("format", "slob-fts-2"), ("rows", "section"), ("lang", lang),
+                 ("volume", vol),
                  ("detail", detail), ("tokenize", "unicode61 remove_diacritics 2"),
+                 ("contentless_delete", str(bool(contentless_delete)).lower()),
                  ("source", os.path.basename(slob_path)),
                  ("drop_boilerplate", str(bool(drop_boilerplate)).lower()),
                  ("lead_chars", str(lead_chars)), ("section_chars", str(section_chars)))
@@ -285,6 +303,7 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
         "total_articles": len(all_refs),
         "drop_boilerplate": bool(drop_boilerplate),
         "lead_chars": lead_chars, "section_chars": section_chars,
+        "contentless_delete": bool(contentless_delete),
         "db_bytes": os.path.getsize(out_path),
     })
     con.close()
@@ -303,14 +322,18 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
 
     if verbose:
         n = stats["articles"] or 1
-        print("  built %d articles, %s text -> db %s, zst %s"
-              % (stats["articles"], human(stats["chars"]), human(stats["db_bytes"]),
-                 human(stats.get("zst_bytes", 0))), flush=True)
+        print("  built %d articles, %d sections, %s text -> db %s, zst %s"
+              % (stats["articles"], stats.get("sections", 0), human(stats["chars"]),
+                 human(stats["db_bytes"]), human(stats.get("zst_bytes", 0))), flush=True)
         print("  per article: db %.0f B%s | %.1f art/s in %.1fs"
               % (stats["db_bytes"] / n,
                  ", zst %.0f B" % (stats.get("zst_bytes", 0) / n)
                  if stats.get("zst_bytes") else "",
                  stats["articles_per_s"], elapsed), flush=True)
+        print("  per section: db %.0f B%s"
+              % (stats["db_bytes"] / (stats.get("sections") or 1),
+                 ", zst %.0f B" % (stats.get("zst_bytes", 0) / (stats.get("sections") or 1))
+                 if stats.get("zst_bytes") else ""), flush=True)
         if stats["total_articles"] and stats["articles"]:
             scale = stats["total_articles"] / stats["articles"]
             print("  projected full volume: %d articles -> db %s, zst %s"
@@ -322,6 +345,7 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
 
 def _consume(con, results, expected, max_chars, t0, verbose):
     n = 0
+    nsec = 0
     chars = 0
     last = 0.0
     pending_docs = []
@@ -331,36 +355,47 @@ def _consume(con, results, expected, max_chars, t0, verbose):
     def flush():
         nonlocal pending_docs, pending_fts
         if pending_docs:
-            con.executemany("INSERT INTO docs(key,bin,item) VALUES(?,?,?)", pending_docs)
+            con.executemany("INSERT INTO docs(id,key,bin,item,seq,heading) VALUES(?,?,?,?,?,?)",
+                            pending_docs)
             con.executemany("INSERT INTO fts(rowid,text) VALUES(?,?)", pending_fts)
             pending_docs = []
             pending_fts = []
 
     for rows in results:
-        for key, b, i, text in rows:
-            if max_chars:
-                text = text[:max_chars]
-            if not text:
-                continue
-            n += 1
-            chars += len(text)
-            pending_docs.append((key, b, i))
-            pending_fts.append((n, text))
-            if len(pending_docs) >= batch:
-                flush()
-                con.commit()
+        for key, b, i, sections in rows:
+            remaining = max_chars or 0
+            used = False
+            for seq, heading, text in sections:
+                if max_chars:
+                    if remaining <= 0:
+                        break
+                    text = text[:remaining]
+                if not text:
+                    continue
+                nsec += 1
+                chars += len(text)
+                if max_chars:
+                    remaining -= len(text)
+                pending_docs.append((nsec, key, b, i, seq, heading))
+                pending_fts.append((nsec, text))
+                used = True
+                if len(pending_docs) >= batch:
+                    flush()
+                    con.commit()
+            if used:
+                n += 1
         now = time.time()
         if verbose and now - last >= REPORT_EVERY:
             last = now
             rate = n / max(now - t0, 1e-9)
-            print("  indexed %d/%d articles, %.1f art/s, %.1f MB text"
-                  % (n, expected, rate, chars / 1e6), flush=True)
+            print("  indexed %d/%d articles, %d sections, %.1f art/s, %.1f MB text"
+                  % (n, expected, nsec, rate, chars / 1e6), flush=True)
     flush()
     con.commit()
     # Missing pages are normal (dangling refs); an empty index is not.
     if expected and n == 0:
         raise BuildError("no article text extracted from the slob")
-    return {"articles": n, "chars": chars}
+    return {"articles": n, "sections": nsec, "chars": chars}
 
 
 def compress_file(src, dst, level=19):
@@ -393,6 +428,9 @@ def main(argv=None):
                     help="cap the lead section at N chars (0 = no cap)")
     ap.add_argument("--section-chars", type=int, default=0,
                     help="cap each non-lead section at N chars (0 = no cap)")
+    ap.add_argument("--no-contentless-delete", dest="contentless_delete",
+                    action="store_false", default=True,
+                    help="omit FTS5 contentless_delete=1 (then rows can never be deleted)")
     ap.add_argument("--detail", default="full", choices=["full", "column", "none"],
                     help="FTS5 detail (full keeps bm25 term frequency)")
     ap.add_argument("--chunk-size", type=int, default=CHUNK_SIZE)
@@ -407,7 +445,7 @@ def main(argv=None):
               include_titles=a.include_title, max_chars=a.max_chars, detail=a.detail,
               zst_path=a.zst, zst_level=a.zst_level, chunk_size=a.chunk_size,
               drop_boilerplate=a.drop_boilerplate, lead_chars=a.lead_chars,
-              section_chars=a.section_chars)
+              section_chars=a.section_chars, contentless_delete=a.contentless_delete)
     except BuildError as e:
         ap.error(str(e))
     return 0

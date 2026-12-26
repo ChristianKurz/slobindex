@@ -36,10 +36,10 @@ on:
         options: ["true", "false"]
       lead_chars:
         description: "cap the lead section at N chars (0 = no cap)"
-        default: "500"
+        default: "800"
       section_chars:
         description: "cap each non-lead section at N chars (0 = no cap)"
-        default: "200"
+        default: "300"
       max_chars:
         description: "extra global cap per article after section selection (0 = none)"
         default: "0"
@@ -48,6 +48,11 @@ on:
         default: "full"
         type: choice
         options: ["full", "column", "none"]
+      contentless_delete:
+        description: "FTS5 contentless_delete=1 (allows deleting rows later; needs SQLite >=3.43)"
+        default: "true"
+        type: choice
+        options: ["true", "false"]
 
 concurrency:
   group: build-fts-${{ github.event.inputs.lang || 'both' }}
@@ -117,9 +122,10 @@ jobs:
       JOBS: ${{ inputs.jobs || '4' }}
       MAX_CHARS: ${{ inputs.max_chars || '0' }}
       DETAIL: ${{ inputs.detail || 'full' }}
+      CONTENTLESS_DELETE: ${{ inputs.contentless_delete || 'true' }}
       DROP_BOILERPLATE: ${{ inputs.drop_boilerplate || 'true' }}
-      LEAD_CHARS: ${{ inputs.lead_chars || '500' }}
-      SECTION_CHARS: ${{ inputs.section_chars || '200' }}
+      LEAD_CHARS: ${{ inputs.lead_chars || '800' }}
+      SECTION_CHARS: ${{ inputs.section_chars || '300' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -180,6 +186,9 @@ jobs:
                 --lead-chars "$LEAD_CHARS" --section-chars "$SECTION_CHARS")
           if [ "$DROP_BOILERPLATE" = "true" ]; then
             args+=(--drop-boilerplate)
+          fi
+          if [ "$CONTENTLESS_DELETE" = "false" ]; then
+            args+=(--no-contentless-delete)
           fi
           uv run python -m slobindex.build.build_fts "${args[@]}" "$RUNNER_TEMP"/slobs/*.slob
           # only the compressed DB is uploaded; freeing the raw file keeps the runner tidy

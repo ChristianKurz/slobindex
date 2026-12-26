@@ -195,3 +195,45 @@ def test_build_with_section_options_excludes_boilerplate_and_tail(tmp_path, monk
     assert meta["drop_boilerplate"] == "true"
     assert meta["lead_chars"] == "500"
     assert meta["section_chars"] == "200"
+
+
+def test_one_fts_row_per_section_stores_seq_and_heading(tmp_path, monkeypatch):
+    pages = {"A": _section_page("lead text", "history body text", "refonly")}
+    db = tmp_path / "sections.db"
+    db, stats = _build(tmp_path, monkeypatch, pages, drop_boilerplate=True,
+                       lead_chars=800, section_chars=300)
+    con = sqlite3.connect(str(db))
+    docs = con.execute("SELECT key, seq, heading FROM docs ORDER BY seq").fetchall()
+    meta = dict(con.execute("SELECT name, value FROM meta"))
+    nrows = con.execute("SELECT count(*) FROM fts").fetchone()[0]
+    con.close()
+    assert docs == [("A", 0, ""), ("A", 1, "History")]
+    assert nrows == 2
+    assert stats["articles"] == 1
+    assert stats["sections"] == 2
+    assert meta["format"] == "slob-fts-2"
+    assert meta["rows"] == "section"
+    assert meta["contentless_delete"] == "true"
+
+
+def test_contentless_delete_allows_deleting_rows(tmp_path, monkeypatch):
+    pages = {"A": _section_page("needle one", "history needle two", "refs")}
+    db, _stats = _build(tmp_path, monkeypatch, pages, drop_boilerplate=True,
+                        lead_chars=800, section_chars=300, contentless_delete=True)
+    con = sqlite3.connect(str(db))
+    before = con.execute("SELECT count(*) FROM fts WHERE fts MATCH 'needle'").fetchone()[0]
+    con.execute("DELETE FROM fts WHERE rowid=1")
+    con.commit()
+    after = con.execute("SELECT count(*) FROM fts WHERE fts MATCH 'needle'").fetchone()[0]
+    con.close()
+    assert before == 2
+    assert after == 1
+
+
+def test_no_contentless_delete_is_recorded(tmp_path, monkeypatch):
+    pages = {"A": page("needle")}
+    db, _stats = _build(tmp_path, monkeypatch, pages, contentless_delete=False)
+    con = sqlite3.connect(str(db))
+    meta = dict(con.execute("SELECT name, value FROM meta"))
+    con.close()
+    assert meta["contentless_delete"] == "false"

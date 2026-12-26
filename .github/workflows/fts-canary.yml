@@ -39,15 +39,20 @@ on:
         options: ["true", "false"]
       lead_chars:
         description: "cap the lead section at N chars (0 = no cap)"
-        default: "500"
+        default: "800"
       section_chars:
         description: "cap each non-lead section at N chars (0 = no cap)"
-        default: "200"
+        default: "300"
       detail:
         description: "FTS5 detail (full keeps bm25 term frequency)"
         default: "full"
         type: choice
         options: ["full", "column", "none"]
+      contentless_delete:
+        description: "FTS5 contentless_delete=1 (allows deleting rows later; needs SQLite >=3.43)"
+        default: "true"
+        type: choice
+        options: ["true", "false"]
       jobs:
         description: "worker processes"
         default: "4"
@@ -66,9 +71,10 @@ jobs:
       SAMPLE: ${{ inputs.sample || '500' }}
       MAX_CHARS: ${{ inputs.max_chars || '0' }}
       DROP_BOILERPLATE: ${{ inputs.drop_boilerplate || 'true' }}
-      LEAD_CHARS: ${{ inputs.lead_chars || '500' }}
-      SECTION_CHARS: ${{ inputs.section_chars || '200' }}
+      LEAD_CHARS: ${{ inputs.lead_chars || '800' }}
+      SECTION_CHARS: ${{ inputs.section_chars || '300' }}
       DETAIL: ${{ inputs.detail || 'full' }}
+      CONTENTLESS_DELETE: ${{ inputs.contentless_delete || 'true' }}
       JOBS: ${{ inputs.jobs || '4' }}
     steps:
       - uses: actions/checkout@v7
@@ -158,6 +164,9 @@ jobs:
           if [ "$DROP_BOILERPLATE" = "true" ]; then
             args+=(--drop-boilerplate)
           fi
+          if [ "$CONTENTLESS_DELETE" = "false" ]; then
+            args+=(--no-contentless-delete)
+          fi
           IFS=',' read -ra titles <<< "$include"
           for t in "${titles[@]}"; do
             args+=(--include-title "$t")
@@ -182,10 +191,16 @@ jobs:
           toks = [t for t in re.findall(r"\w+", q.lower()) if len(t) > 1]
           match = " OR ".join('"%s"' % t for t in toks)
           con = sqlite3.connect(db)
-          rows = con.execute(
+          raw = con.execute(
               "SELECT d.key, bm25(fts) FROM fts JOIN docs d ON d.id=fts.rowid"
-              " WHERE fts MATCH ? ORDER BY 2 LIMIT 8", (match,)).fetchall()
+              " WHERE fts MATCH ? ORDER BY 2 LIMIT 200", (match,)).fetchall()
           con.close()
+          # one row per section: a matching article can occupy several rows; keep its best
+          best = {}
+          for key, score in raw:
+              if key not in best or score < best[key]:
+                  best[key] = score
+          rows = sorted(best.items(), key=lambda kv: kv[1])[:8]
           print("query:", q)
           for key, score in rows:
               print("  %8.3f  %s" % (score, key))
