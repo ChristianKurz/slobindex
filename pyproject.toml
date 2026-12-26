@@ -31,6 +31,7 @@ slobindex-viewer = "slobindex.viewer.serve_markdown:main"
 slobindex-images = "slobindex.fetch_images:main"
 slobindex-smoke = "slobindex.smoke_test:main"
 slobindex-build-corpus = "slobindex.build.build_corpus:main"
+slobindex-build-fts = "slobindex.build.build_fts:main"
 slobindex-merge-corpus = "slobindex.build.merge_corpus:main"
 slobindex-probe-artifact = "slobindex.probe_artifact:main"
 

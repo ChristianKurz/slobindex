@@ -1,0 +1,171 @@
+# Canary for the standalone full-text FTS sidecar over the .slob dumps.
+#
+# One job, one smallest volume, a small evenly-spaced sample: enough to prove the
+# pipeline, measure bytes/article and check that a body-text query finds the article
+# the title-only slob search missed. The uploaded artifact is the compressed index
+# only (a few MB), so pulling it back to the phone is cheap.
+name: fts-canary
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      lang:
+        description: "language to sample"
+        default: "de"
+        type: choice
+        options: ["de", "en"]
+      dump:
+        description: "dump date"
+        default: "20261101"
+      volume:
+        description: "volume id (empty = smallest for the language)"
+        default: ""
+      sample:
+        description: "articles to index (evenly spaced; 0 = full volume)"
+        default: "500"
+      include_title:
+        description: "extra title(s) to force into the sample (comma-separated; empty = default Waldtraut)"
+        default: ""
+      max_chars:
+        description: "chars kept per article (0 = full article text)"
+        default: "0"
+      detail:
+        description: "FTS5 detail (full keeps bm25 term frequency)"
+        default: "full"
+        type: choice
+        options: ["full", "column", "none"]
+      jobs:
+        description: "worker processes"
+        default: "4"
+
+concurrency:
+  group: fts-canary-${{ github.event.inputs.lang || 'de' }}
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LANG_CODE: ${{ inputs.lang || 'de' }}
+      DUMP: ${{ inputs.dump || '20261101' }}
+      SAMPLE: ${{ inputs.sample || '500' }}
+      MAX_CHARS: ${{ inputs.max_chars || '0' }}
+      DETAIL: ${{ inputs.detail || 'full' }}
+      JOBS: ${{ inputs.jobs || '4' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          version: "0.13.12"
+
+      - name: Install the build extras
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra build
+
+      - name: Pick a volume
+        id: vol
+        env:
+          VOL: ${{ inputs.volume }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VOL:-}" ]; then
+            echo "vol=$(printf '%02d' "$VOL")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          vol=$(uv run python - <<'PY'
+          import os, sys
+          from slobindex.build.fetch_slobs import dir_url, list_files, remote_size
+          lang, dump = os.environ["LANG_CODE"], os.environ["DUMP"]
+          base = dir_url(lang, dump)
+          files = [f for f in list_files(base) if f.endswith(".slob")]
+          if not files:
+              sys.exit("no volumes at " + base)
+          best = min(files, key=lambda f: remote_size(base + f)[0])
+          print(best.rsplit("-vol-", 1)[-1].split(".")[0])
+          PY
+          )
+          echo "volume=${vol} (smallest, so the canary is cheap)"
+          echo "vol=$vol" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch that volume
+        env:
+          VOL: ${{ steps.vol.outputs.vol }}
+        run: |
+          set -euo pipefail
+          uv run python -m slobindex.build.fetch_slobs --lang "$LANG_CODE" --dump "$DUMP" \
+            --dest "$RUNNER_TEMP/slobs" --volume "$VOL"
+          ls -la "$RUNNER_TEMP/slobs"
+
+      - name: Build the canary FTS
+        env:
+          VOL: ${{ steps.vol.outputs.vol }}
+          INCLUDE_IN: ${{ inputs.include_title }}
+        run: |
+          set -euo pipefail
+          include="$INCLUDE_IN"
+          if [ -z "$include" ]; then
+            if [ "$LANG_CODE" = "de" ]; then include="Waldtraut vom Mühlwald"; else include="Waldtraut (tree)"; fi
+          fi
+          mkdir -p "$RUNNER_TEMP/fts"
+          db="$RUNNER_TEMP/fts/fts-$LANG_CODE-vol$VOL.db"
+          zst="$db.zst"
+          echo "include: $include"
+          ARGS="--out $db --zst $zst --lang $LANG_CODE --jobs $JOBS --sample $SAMPLE --max-chars $MAX_CHARS --detail $DETAIL"
+          IFS=',' read -ra titles <<< "$include"
+          for t in "${titles[@]}"; do
+            ARGS="$ARGS --include-title $t"
+          done
+          # shellcheck disable=SC2086
+          uv run python -m slobindex.build.build_fts $ARGS "$RUNNER_TEMP"/slobs/*.slob
+
+      - name: Verify a body-text query finds the answer
+        env:
+          VOL: ${{ steps.vol.outputs.vol }}
+          INCLUDE_IN: ${{ inputs.include_title }}
+        run: |
+          set -euo pipefail
+          db="$RUNNER_TEMP/fts/fts-$LANG_CODE-vol$VOL.db"
+          expect="${INCLUDE_IN:-}"
+          if [ -z "$expect" ]; then
+            if [ "$LANG_CODE" = "de" ]; then expect="Waldtraut vom Mühlwald"; else expect="Waldtraut (tree)"; fi
+          fi
+          uv run python - "$db" "$LANG_CODE" "$expect" <<'PY'
+          import re, sqlite3, sys
+          db, lang, expect = sys.argv[1:4]
+          q = {"de": "höchste Baum Deutschland", "en": "tallest tree Germany"}[lang]
+          toks = [t for t in re.findall(r"\w+", q.lower()) if len(t) > 1]
+          match = " OR ".join('"%s"' % t for t in toks)
+          con = sqlite3.connect(db)
+          rows = con.execute(
+              "SELECT d.key, bm25(fts) FROM fts JOIN docs d ON d.id=fts.rowid"
+              " WHERE fts MATCH ? ORDER BY 2 LIMIT 8", (match,)).fetchall()
+          con.close()
+          print("query:", q)
+          for key, score in rows:
+              print("  %8.3f  %s" % (score, key))
+          if not any(k == expect for k, _ in rows):
+              sys.exit("canary failed: %r not in top 8 for %r" % (expect, q))
+          PY
+
+      - name: Report artifact size
+        run: |
+          set -euo pipefail
+          ls -la "$RUNNER_TEMP/fts"
+          du -h "$RUNNER_TEMP"/fts/*.zst
+
+      - name: Upload the compressed canary index
+        uses: actions/upload-artifact@v7
+        with:
+          name: fts-canary-${{ env.LANG_CODE }}
+          path: ${{ runner.temp }}/fts/fts-*.db.zst
+          retention-days: 3
+          # already long-window zstd; deflating it again only burns time
+          compression-level: 0
+          if-no-files-found: error
