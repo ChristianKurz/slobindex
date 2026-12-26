@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -31,6 +32,78 @@ from ..text import fold, html_to_text, human
 CHUNK_SIZE = 200
 REPORT_EVERY = 10.0
 
+# Section headings that hold citations/navigation rather than article prose. Dropped
+# when --drop-boilerplate is set; matched case/diacritic-insensitively.
+BOILERPLATE = (
+    "references", "external links", "see also", "further reading", "notes",
+    "bibliography", "sources", "citations", "gallery", "notes and references",
+    "works cited", "general references", "einzelnachweise", "weblinks",
+    "siehe auch", "literatur", "anmerkungen", "quellen", "einzelnachweis",
+    "webseiten", "webseiten", "fußnoten",
+)
+BOILERPLATE_FOLDED = {fold(x) for x in BOILERPLATE}
+
+_SECTION_TAG = re.compile(r"<section\b[^>]*>|</section\s*>", re.I)
+_HEADING = re.compile(r"<h[1-6][^>]*>.*?</h[1-6]>", re.S | re.I)
+
+
+def split_sections(markup):
+    """Top-level <section> bodies of a Parsoid article, in order.
+
+    The dump wraps the whole article in <div><body>…</body></div>; the body's
+    artifact header is outside the sections. When a page has no <section> tags at
+    all, the whole markup is returned as one section.
+    """
+    out = []
+    depth = 0
+    start = None
+    for mt in _SECTION_TAG.finditer(markup):
+        if mt.group(0)[1] != "/":
+            if depth == 0:
+                start = mt.end()
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0 and start is not None:
+                out.append(markup[start:mt.start()])
+                start = None
+    if depth != 0 and start is not None:
+        out.append(markup[start:])
+    return out or [markup]
+
+
+def section_heading(section_html):
+    mt = _HEADING.search(section_html)
+    if not mt:
+        return ""
+    return fold(html_to_text(mt.group(0)))
+
+
+def extract_text(markup, drop_boilerplate=False, lead_chars=0, section_chars=0):
+    """Article text, optionally truncated/capped by section.
+
+    The first <section> is the lead (no heading); every later section has a
+    heading. Boilerplate sections (references, external links, …) are dropped
+    before capping. Sections without a heading are kept (they are content, not
+    navigation). A page with no section tags is handled as the lead.
+    """
+    if not drop_boilerplate and not lead_chars and not section_chars:
+        return html_to_text(markup)
+    parts = []
+    for idx, sec in enumerate(split_sections(markup)):
+        is_lead = idx == 0
+        if not is_lead and drop_boilerplate and section_heading(sec) in BOILERPLATE_FOLDED:
+            continue
+        text = html_to_text(sec)
+        if not text:
+            continue
+        cap = lead_chars if is_lead else section_chars
+        if cap:
+            text = text[:cap]
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
 
 def _is_android():
     return "android" in sys.platform or os.environ.get("ANDROID_ROOT") is not None
@@ -39,9 +112,12 @@ def _is_android():
 W: dict = {}
 
 
-def _init_worker(slob_path):
+def _init_worker(slob_path, drop_boilerplate=False, lead_chars=0, section_chars=0):
     W.clear()
     W["slob"] = slobread.Slob(slob_path)
+    W["drop_boilerplate"] = drop_boilerplate
+    W["lead_chars"] = lead_chars
+    W["section_chars"] = section_chars
 
 
 def _extract_chunk(chunk):
@@ -56,7 +132,8 @@ def _extract_chunk(chunk):
         if not markup or "html" not in (ctype or "html"):
             continue
         try:
-            text = html_to_text(markup)
+            text = extract_text(markup, W.get("drop_boilerplate", False),
+                                W.get("lead_chars", 0), W.get("section_chars", 0))
         except Exception:
             continue
         if text:
@@ -126,7 +203,8 @@ def _iter_chunks(items, size):
 
 def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
           include_titles=(), max_chars=0, detail="full", zst_path=None,
-          zst_level=19, chunk_size=CHUNK_SIZE, verbose=True):
+          zst_level=19, chunk_size=CHUNK_SIZE, verbose=True,
+          drop_boilerplate=False, lead_chars=0, section_chars=0):
     """Build one standalone FTS index over the given slobs.
 
     Returns a stats dict. `detail` is an FTS5 knob: `full` keeps term frequency
@@ -173,16 +251,20 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
         " bin INTEGER NOT NULL, item INTEGER NOT NULL);\n"
         "CREATE VIRTUAL TABLE fts USING fts5(text, content='', detail=%s,"
         " tokenize=\"unicode61 remove_diacritics 2\");\n" % detail)
-    for k, v in (("format", "slob-fts-1"), ("lang", lang), ("volume", vol),
+    opts_meta = (("format", "slob-fts-1"), ("lang", lang), ("volume", vol),
                  ("detail", detail), ("tokenize", "unicode61 remove_diacritics 2"),
-                 ("source", os.path.basename(slob_path))):
+                 ("source", os.path.basename(slob_path)),
+                 ("drop_boilerplate", str(bool(drop_boilerplate)).lower()),
+                 ("lead_chars", str(lead_chars)), ("section_chars", str(section_chars)))
+    for k, v in opts_meta:
         con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, v))
     con.commit()
 
+    opts = (drop_boilerplate, lead_chars, section_chars)
     if jobs and jobs > 1:
         import multiprocessing as mp
 
-        pool = mp.Pool(jobs, _init_worker, (slob_path,), maxtasksperchild=4000)
+        pool = mp.Pool(jobs, _init_worker, (slob_path, *opts), maxtasksperchild=4000)
         try:
             it = pool.imap(_extract_chunk, _iter_chunks(refs, chunk_size), chunksize=1)
             stats = _consume(con, it, len(refs), max_chars, t0, verbose)
@@ -190,7 +272,7 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
             pool.close()
             pool.join()
     else:
-        _init_worker(slob_path)
+        _init_worker(slob_path, *opts)
         try:
             it = (_extract_chunk(c) for c in _iter_chunks(refs, chunk_size))
             stats = _consume(con, it, len(refs), max_chars, t0, verbose)
@@ -201,6 +283,8 @@ def build(out_path, slob_paths, lang, jobs=0, limit=None, sample=None,
     stats.update({
         "lang": lang, "volume": vol, "selected_articles": len(refs),
         "total_articles": len(all_refs),
+        "drop_boilerplate": bool(drop_boilerplate),
+        "lead_chars": lead_chars, "section_chars": section_chars,
         "db_bytes": os.path.getsize(out_path),
     })
     con.close()
@@ -302,7 +386,13 @@ def main(argv=None):
     ap.add_argument("--include-title", action="append", default=[], metavar="TITLE",
                     help="always index this exact title (repeatable)")
     ap.add_argument("--max-chars", type=int, default=0,
-                    help="index at most N chars per article (0 = full text)")
+                    help="index at most N chars per article after section selection (0 = full)")
+    ap.add_argument("--drop-boilerplate", action="store_true",
+                    help="drop references/external-links/see-also/... sections")
+    ap.add_argument("--lead-chars", type=int, default=0,
+                    help="cap the lead section at N chars (0 = no cap)")
+    ap.add_argument("--section-chars", type=int, default=0,
+                    help="cap each non-lead section at N chars (0 = no cap)")
     ap.add_argument("--detail", default="full", choices=["full", "column", "none"],
                     help="FTS5 detail (full keeps bm25 term frequency)")
     ap.add_argument("--chunk-size", type=int, default=CHUNK_SIZE)
@@ -315,7 +405,9 @@ def main(argv=None):
         jobs = a.jobs or (1 if _is_android() else max(1, os.cpu_count() or 2))
         build(a.out, a.slob, a.lang, jobs=jobs, limit=a.limit, sample=a.sample,
               include_titles=a.include_title, max_chars=a.max_chars, detail=a.detail,
-              zst_path=a.zst, zst_level=a.zst_level, chunk_size=a.chunk_size)
+              zst_path=a.zst, zst_level=a.zst_level, chunk_size=a.chunk_size,
+              drop_boilerplate=a.drop_boilerplate, lead_chars=a.lead_chars,
+              section_chars=a.section_chars)
     except BuildError as e:
         ap.error(str(e))
     return 0

@@ -30,8 +30,19 @@ on:
         description: "extra title(s) to force into the sample (comma-separated; empty = default Waldtraut)"
         default: ""
       max_chars:
-        description: "chars kept per article (0 = full article text)"
+        description: "chars kept per article after section selection (0 = no extra cap)"
         default: "0"
+      drop_boilerplate:
+        description: "drop references/external-links/see-also sections"
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      lead_chars:
+        description: "cap the lead section at N chars (0 = no cap)"
+        default: "500"
+      section_chars:
+        description: "cap each non-lead section at N chars (0 = no cap)"
+        default: "200"
       detail:
         description: "FTS5 detail (full keeps bm25 term frequency)"
         default: "full"
@@ -54,6 +65,9 @@ jobs:
       DUMP: ${{ inputs.dump || '20261101' }}
       SAMPLE: ${{ inputs.sample || '500' }}
       MAX_CHARS: ${{ inputs.max_chars || '0' }}
+      DROP_BOILERPLATE: ${{ inputs.drop_boilerplate || 'true' }}
+      LEAD_CHARS: ${{ inputs.lead_chars || '500' }}
+      SECTION_CHARS: ${{ inputs.section_chars || '200' }}
       DETAIL: ${{ inputs.detail || 'full' }}
       JOBS: ${{ inputs.jobs || '4' }}
     steps:
@@ -120,7 +134,11 @@ jobs:
           # An array, not a string: a title with a space ("Waldtraut vom Mühlwald") split
           # into extra positional slob arguments and the builder rejected the call.
           args=(--out "$db" --zst "$zst" --lang "$LANG_CODE" --jobs "$JOBS"
-                --sample "$SAMPLE" --max-chars "$MAX_CHARS" --detail "$DETAIL")
+                --sample "$SAMPLE" --max-chars "$MAX_CHARS" --detail "$DETAIL"
+                --lead-chars "$LEAD_CHARS" --section-chars "$SECTION_CHARS")
+          if [ "$DROP_BOILERPLATE" = "true" ]; then
+            args+=(--drop-boilerplate)
+          fi
           IFS=',' read -ra titles <<< "$include"
           for t in "${titles[@]}"; do
             args+=(--include-title "$t")

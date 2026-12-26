@@ -136,3 +136,62 @@ def test_include_title_matches_a_redirect_alias(tmp_path, monkeypatch):
     stats = bf.build(str(tmp_path / "out.db"), [str(slob)], "de", jobs=1, verbose=False,
                      sample=1, include_titles=["Alias"])
     assert stats["articles"] == 1
+
+
+def _section_page(lead, history, refs):
+    return (
+        "<section><p>%s</p></section>"
+        "<section><h2>History</h2><p>%s</p></section>"
+        "<section><h2>References</h2><p>%s</p></section>" % (lead, history, refs)
+    )
+
+
+def test_extract_text_drops_boilerplate_and_caps_sections():
+    lead = "L" * 600 + " leadneedle"
+    history = "H" * 300 + " historyneedle"
+    refs = "refonly needle"
+    html = _section_page(lead, history, refs)
+    text = bf.extract_text(html, drop_boilerplate=True, lead_chars=500, section_chars=200)
+    parts = [x for x in text.split("\n") if x]
+    assert parts[0] == "L" * 500
+    assert "History" in parts[1]
+    assert "leadneedle" not in text
+    assert "historyneedle" not in text              # past the 200-char section cap
+    assert "refonly" not in text                     # boilerplate section dropped
+    assert len(parts[1]) <= 200
+
+
+def test_extract_text_keeps_sections_without_boilerplate_drop():
+    text = bf.extract_text(_section_page("lead", "body", "refonly"),
+                           drop_boilerplate=False, lead_chars=500, section_chars=200)
+    assert "refonly" in text
+    assert "body" in text
+
+
+def test_extract_text_german_boilerplate_heading():
+    html = ('<section><p>Anfang</p></section>'
+            '<section><h2>Einzelnachweise</h2><p>refonly</p></section>')
+    assert "refonly" not in bf.extract_text(html, drop_boilerplate=True, lead_chars=500,
+                                             section_chars=200)
+
+
+def test_extract_text_fallback_without_sections():
+    html = "<div><body><p>plain article text</p></body></div>"
+    text = bf.extract_text(html, drop_boilerplate=True, lead_chars=5, section_chars=200)
+    assert text == "plain"
+
+
+def test_build_with_section_options_excludes_boilerplate_and_tail(tmp_path, monkeypatch):
+    pages = {"A": _section_page("lead text", "history tail", "refonly")}
+    db = tmp_path / "sections.db"
+    slob = tmp_path / "fake.slob"
+    slob.write_bytes(b"")
+    monkeypatch.setattr(bf.slobread, "Slob", lambda path: FakeSlob(pages))
+    bf.build(str(db), [str(slob)], "en", jobs=1, verbose=False,
+             drop_boilerplate=True, lead_chars=500, section_chars=200)
+    con = sqlite3.connect(str(db))
+    meta = dict(con.execute("SELECT name, value FROM meta"))
+    con.close()
+    assert meta["drop_boilerplate"] == "true"
+    assert meta["lead_chars"] == "500"
+    assert meta["section_chars"] == "200"
